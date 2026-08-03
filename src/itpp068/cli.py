@@ -379,8 +379,13 @@ def _cmd_preview(args: argparse.Namespace) -> int:
             canvas_width=args.width,
             align=args.align,
         )
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    image.save(args.out)
+    try:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        image.save(args.out)
+    except (OSError, ValueError) as exc:
+        # 拡張子が無いと Pillow が形式を判断できない。素の例外ではなく理由を示す。
+        print(f"{args.out} に書き出せません: {exc}", file=sys.stderr)
+        return 1
     print(f"{args.out} に書き出しました ({image.width}x{image.height})")
     return 0
 

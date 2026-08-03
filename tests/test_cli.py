@@ -207,6 +207,19 @@ class TestPreviewCommand:
         with Image.open(out) as image:
             assert image.width == 384
 
+    def test_output_path_without_an_extension_reports_an_error(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # 拡張子が無いと Pillow が形式を決められない。traceback ではなく説明を出す。
+        assert cli.main(["preview", "text", "あ", "-o", str(tmp_path / "preview")]) == 1
+        assert "書き出せません" in capsys.readouterr().err
+
+    def test_unwritable_output_path_reports_an_error(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cli.main(["preview", "text", "あ", "-o", "/proc/nope/preview.png"]) == 1
+        assert "書き出せません" in capsys.readouterr().err
+
     def test_image_preview_writes_an_image(self, tmp_path: Path) -> None:
         from PIL import Image
 
