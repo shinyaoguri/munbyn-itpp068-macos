@@ -268,6 +268,56 @@ class TestPdfPhotoHandling:
         assert transport.data[4:6] == b"\x48\x00"  # 576 / 8 = 72
 
 
+class TestPhotoDefaults:
+    """写真向けの既定値は実機で 6 通りを刷り比べて選んだもの。
+
+    画面で良く見えても紙の上では暗く沈むため、値は実機での見え方に合わせてある。
+    うっかり変えると印字結果が目に見えて変わるので、ここで固定する。
+    """
+
+    def test_pdf_photo_defaults(self) -> None:
+        import inspect
+
+        signature = inspect.signature(Printer.pdf)
+        assert signature.parameters["photo_dither"].default == "atkinson"
+        assert signature.parameters["photo_gamma"].default == pytest.approx(1.8)
+        assert signature.parameters["photo_sharpen"].default == pytest.approx(0.8)
+
+    def test_binarize_mixed_matches_the_printer_defaults(self) -> None:
+        import inspect
+
+        from itpp068 import raster
+
+        mixed = inspect.signature(raster.binarize_mixed).parameters
+        printer = inspect.signature(Printer.pdf).parameters
+        for name in ("photo_dither", "photo_gamma", "photo_sharpen"):
+            assert mixed[name].default == printer[name].default
+
+    def test_image_files_use_the_photo_settings(
+        self, transport: FakeTransport, tmp_path: Path
+    ) -> None:
+        # 画像ファイルを「とりあえず刷る」のも写真用途なので同じ設定を使う。
+        source = Image.new("L", (256, 64))
+        source.putdata([round(x * 255 / 255) for _ in range(64) for x in range(256)])
+        path = tmp_path / "photo.png"
+        source.save(path)
+
+        printer = Printer(transport)
+        printer.print_file(path)
+        via_print_file = transport.data
+        transport.clear()
+        printer.image(path, dither="atkinson", gamma=1.8, sharpen=0.8)
+        assert via_print_file == transport.data
+
+    def test_plain_image_call_keeps_neutral_tone(self) -> None:
+        import inspect
+
+        # Printer.image は素の部品なので、勝手に階調をいじらない。
+        signature = inspect.signature(Printer.image)
+        assert signature.parameters["gamma"].default == pytest.approx(1.0)
+        assert signature.parameters["sharpen"].default == pytest.approx(0.0)
+
+
 class TestImageQualityOptions:
     def test_dither_method_can_be_named(self, transport: FakeTransport) -> None:
         printer = Printer(transport)

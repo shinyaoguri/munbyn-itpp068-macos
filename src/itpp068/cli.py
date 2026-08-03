@@ -183,16 +183,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--photo-dither",
         choices=raster.DITHER_METHODS,
         default="atkinson",
-        help="PDF 内の画像に使う二値化方式 (既定: atkinson)",
+        help="画像に使う二値化方式 (既定: atkinson)",
     )
     print_parser.add_argument(
         "--photo-gamma",
         type=float,
-        default=1.5,
-        help="PDF 内の画像のガンマ。大きいほど明るい (既定: 1.5)",
+        default=1.8,
+        help="画像のガンマ。大きいほど明るい (既定: 1.8)",
     )
     print_parser.add_argument(
-        "--photo-sharpen", type=float, default=0.0, help="PDF 内の画像のシャープ強度"
+        "--photo-sharpen", type=float, default=0.8, help="画像の輪郭強調 (既定: 0.8)"
     )
     print_parser.add_argument(
         "--font-size", type=int, help="テキストファイルの字面サイズ (px)"

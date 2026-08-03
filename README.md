@@ -108,7 +108,7 @@ itpp068 print memo.txt            # テキスト（UTF-8 / Shift_JIS）
 
 itpp068 print report.pdf --pages 1-3,5   # ページを選ぶ
 itpp068 print slides.pdf --rotate 90     # 横長の資料を回して大きく刷る
-itpp068 print paper.pdf --photo-gamma 1.8 # PDF 内の写真を明るく
+itpp068 print paper.pdf --photo-gamma 2.2 # 写真をもっと明るく
 itpp068 print report.pdf --threshold 210 # 文字が薄いとき濃くする
 itpp068 print report.pdf --no-cut        # カットしない
 ```
@@ -167,17 +167,21 @@ itpp068.print_file("report.pdf", cut=False, feed=0)   # 続けて何か刷りた
 
 ```bash
 itpp068 print paper.pdf                        # 既定で領域別
-itpp068 print paper.pdf --photo-gamma 1.8      # 写真をもっと明るく
+itpp068 print paper.pdf --photo-gamma 2.2      # 写真をもっと明るく
 itpp068 print paper.pdf --photo-dither bayer   # 写真の網点を規則的に
 itpp068 print scan.pdf --dither atkinson       # ページ全体を同じ方式で処理
 ```
 
 | オプション | 既定 | 説明 |
 | --- | --- | --- |
-| `--photo-dither` | `atkinson` | 埋め込み画像の二値化方式 |
-| `--photo-gamma` | `1.5` | 埋め込み画像のガンマ。黒く沈むなら上げる |
-| `--photo-sharpen` | `0.0` | 埋め込み画像の輪郭強調 |
+| `--photo-dither` | `atkinson` | 画像の二値化方式 |
+| `--photo-gamma` | `1.8` | 画像のガンマ。黒く沈むなら上げる |
+| `--photo-sharpen` | `0.8` | 画像の輪郭強調 |
 | `--dither` | （領域別） | 指定するとページ全体をその方式で処理する |
+
+写真向けの既定値（Atkinson / ガンマ 1.8 / シャープ 0.8）は、実機で 6 通りを刷り
+比べて選んだもの。画面上より紙の上のほうが全体に暗く沈むため、ガンマは強めがよく出る。
+画像ファイルを `print` で刷るときも同じ設定が使われる。
 
 スキャンした PDF はページ全体が 1 枚の画像なので、領域別でも結果は変わらない
 （ページ全体がディザになる）。
@@ -430,13 +434,17 @@ p.image("faint.png", dither="none", threshold=180)  # 薄い線も拾う
 持ち上げると印字結果が原画に近づく。
 
 ```python
-p.image("photo.jpg", gamma=1.5)              # 明るくする（1.4〜1.8 が実用域）
-p.image("photo.jpg", gamma=1.8, sharpen=0.8) # さらに輪郭を締める
+p.image("photo.jpg", gamma=1.8, sharpen=0.8)  # 実機で選んだ写真向けの設定
+p.image("photo.jpg", gamma=2.2)               # さらに明るく
 ```
+
+`Printer.image` は素の部品なので、既定では階調をいじらない（`gamma=1.0`）。
+`itpp068 print photo.jpg` や `itpp068.print_file()` で刷る場合は、上の写真向けの
+設定が自動で使われる。
 
 | 引数 | 既定 | 説明 |
 | --- | --- | --- |
-| `gamma` | `1.0` | 1 より大きいほど明るい。写真が黒く沈むなら上げる |
+| `gamma` | `1.0` | 1 より大きいほど明るい。写真なら 1.8 前後 |
 | `sharpen` | `0.0` | アンシャープマスクの強さ。縮小で甘くなった輪郭を締める |
 
 > **Atkinson はコントラストを強める方式であって「明るくする」方式ではない。**
@@ -497,7 +505,7 @@ with Printer.open() as p:
     p.pdf("report.pdf", pages="1-3,5")               # ページ指定（文字列）
     p.pdf("report.pdf", pages=[1, 3])                # ページ指定（番号）
     p.pdf("slides.pdf", rotation=90)                 # 横長資料を回して大きく
-    p.pdf("paper.pdf", photo_gamma=1.8)              # 写真をもっと明るく
+    p.pdf("paper.pdf", photo_gamma=2.2)              # 写真をもっと明るく
     p.pdf("scan.pdf", dither="atkinson")             # ページ全体を同じ方式で
     p.pdf("faint.pdf", threshold=210)                # 文字が薄いとき
     p.pdf("secret.pdf", password="...")              # 暗号化された PDF
@@ -511,8 +519,8 @@ with Printer.open() as p:
 | `dither` | `None`（領域別）| 指定するとページ全体をその方式で処理する |
 | `threshold` | `190` | 文字部分のしきい値。文字が消えるなら上げる |
 | `photo_dither` | `"atkinson"` | 埋め込み画像の二値化方式 |
-| `photo_gamma` | `1.5` | 埋め込み画像のガンマ |
-| `photo_sharpen` | `0.0` | 埋め込み画像の輪郭強調 |
+| `photo_gamma` | `1.8` | 埋め込み画像のガンマ |
+| `photo_sharpen` | `0.8` | 埋め込み画像の輪郭強調 |
 | `supersample` | `2` | 内部描画の倍率。大きいほど綺麗だが遅い |
 | `rotation` | `0` | 0 / 90 / 180 / 270 |
 | `page_gap_dots` | `24` | ページ間の余白 |

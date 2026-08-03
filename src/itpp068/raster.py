@@ -198,8 +198,8 @@ def binarize_mixed(
     *,
     threshold: int = 190,
     photo_dither: DitherSpec = "atkinson",
-    photo_gamma: float = 1.5,
-    photo_sharpen: float = 0.0,
+    photo_gamma: float = 1.8,
+    photo_sharpen: float = 0.8,
 ) -> Image.Image:
     """文字と写真が混在する画像を、領域ごとに使い分けて二値化する。
 

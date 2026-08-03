@@ -233,8 +233,8 @@ class Printer:
         dither: DitherSpec | None = None,
         threshold: int = pdf_module.DEFAULT_THRESHOLD,
         photo_dither: DitherSpec = "atkinson",
-        photo_gamma: float = 1.5,
-        photo_sharpen: float = 0.0,
+        photo_gamma: float = 1.8,
+        photo_sharpen: float = 0.8,
         supersample: int = pdf_module.DEFAULT_SUPERSAMPLE,
         rotation: int = 0,
         page_gap_dots: int = pdf_module.DEFAULT_PAGE_GAP_DOTS,
@@ -262,6 +262,11 @@ class Printer:
             photo_dither: 埋め込み画像に使う二値化方式。
             photo_gamma: 埋め込み画像に適用するガンマ。1 より大きいほど明るくなる。
             photo_sharpen: 埋め込み画像に適用するアンシャープマスクの強さ。
+
+        Note:
+            ``photo_*`` の既定値は、実機で 6 通りを刷り比べて選んだもの
+            (Atkinson / ガンマ 1.8 / シャープ 0.8)。画面上より紙の上のほうが
+            全体に暗く沈むため、ガンマは強めが良く出る。
             supersample: 内部描画の倍率。大きいほど綺麗だが遅い。
             rotation: 回転角 (0/90/180/270)。回転させると埋め込み画像の位置を
                 特定できないため、領域別は効かずページ全体が同じ処理になる。
@@ -322,8 +327,8 @@ class Printer:
         dither: DitherSpec | None = None,
         threshold: int | None = None,
         photo_dither: DitherSpec = "atkinson",
-        photo_gamma: float = 1.5,
-        photo_sharpen: float = 0.0,
+        photo_gamma: float = 1.8,
+        photo_sharpen: float = 0.8,
         align: Align = "center",
         font_size: int | None = None,
         rotation: int = 0,
@@ -376,11 +381,14 @@ class Printer:
             raise ValueError(f"rotation は PDF にのみ指定できます (このファイルは {kind})")
 
         if kind == "image":
+            # 写真を「とりあえず刷る」用途なので、PDF の埋め込み画像と同じ設定を使う。
             return self.image(
                 source,
                 align=align,
                 dither="atkinson" if dither is None else dither,
                 threshold=128 if threshold is None else threshold,
+                gamma=photo_gamma,
+                sharpen=photo_sharpen,
             )
 
         return self.text(
