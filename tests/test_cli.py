@@ -128,6 +128,88 @@ class TestImageCommand:
         assert "見つかりません" in capsys.readouterr().err
 
 
+class TestPrintCommand:
+    def test_prints_a_pdf(self, captured: FakeTransport, pdf_path: Path) -> None:
+        assert cli.main(["print", str(pdf_path)]) == 0
+        assert captured.data.startswith(b"\x1d\x76\x30\x00")
+
+    def test_prints_an_image(self, captured: FakeTransport, tmp_path: Path) -> None:
+        from PIL import Image
+
+        path = tmp_path / "logo.png"
+        Image.new("L", (64, 32), 0).save(path)
+        assert cli.main(["print", str(path)]) == 0
+        assert captured.data.startswith(b"\x1d\x76\x30\x00")
+
+    def test_prints_text(self, captured: FakeTransport, tmp_path: Path) -> None:
+        path = tmp_path / "memo.txt"
+        path.write_text("日本語のメモ", encoding="utf-8")
+        assert cli.main(["print", str(path)]) == 0
+        assert captured.data.startswith(b"\x1d\x76\x30\x00")
+
+    def test_cuts_by_default(self, captured: FakeTransport, pdf_path: Path) -> None:
+        # 「とりあえず刷る」コマンドなので、既定でカットまで済ませる。
+        assert cli.main(["print", str(pdf_path)]) == 0
+        assert captured.data.endswith(b"\x1d\x56\x42\x28")
+
+    def test_no_cut_suppresses_the_cut(
+        self, captured: FakeTransport, pdf_path: Path
+    ) -> None:
+        assert cli.main(["print", str(pdf_path), "--no-cut", "--feed", "0"]) == 0
+        assert b"\x1d\x56" not in captured.data
+
+    def test_page_selection(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from conftest import make_pdf
+
+        path = tmp_path / "multi.pdf"
+        path.write_bytes(make_pdf(4))
+
+        def run(*extra: str) -> int:
+            fake = FakeTransport()
+            monkeypatch.setattr(
+                cli.Printer, "open", staticmethod(lambda **kwargs: Printer(fake))
+            )
+            assert cli.main(["print", str(path), *extra]) == 0
+            return len(fake.data)
+
+        assert run("--pages", "1") < run("--pages", "1-3")
+
+    def test_invalid_page_spec_reports_an_error(
+        self, captured: FakeTransport, pdf_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cli.main(["print", str(pdf_path), "--pages", "9"]) == 1
+        assert "エラー" in capsys.readouterr().err
+
+    def test_rotation_changes_the_output(
+        self, monkeypatch: pytest.MonkeyPatch, pdf_path: Path
+    ) -> None:
+        def run(*extra: str) -> bytes:
+            fake = FakeTransport()
+            monkeypatch.setattr(
+                cli.Printer, "open", staticmethod(lambda **kwargs: Printer(fake))
+            )
+            assert cli.main(["print", str(pdf_path), *extra]) == 0
+            return fake.data
+
+        assert run() != run("--rotate", "90")
+
+    def test_unknown_file_type_reports_an_error(
+        self, captured: FakeTransport, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = tmp_path / "blob.dat"
+        path.write_bytes(b"\x00\x01\x02" * 40)
+        assert cli.main(["print", str(path)]) == 1
+        assert "判別できない" in capsys.readouterr().err
+
+    def test_missing_file_reports_an_error(
+        self, captured: FakeTransport, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cli.main(["print", "/nonexistent/report.pdf"]) == 1
+        assert "見つかりません" in capsys.readouterr().err
+
+
 class TestPaperCommands:
     def test_feed(self, captured: FakeTransport) -> None:
         assert cli.main(["feed", "2"]) == 0
@@ -219,6 +301,32 @@ class TestPreviewCommand:
     ) -> None:
         assert cli.main(["preview", "text", "あ", "-o", "/proc/nope/preview.png"]) == 1
         assert "書き出せません" in capsys.readouterr().err
+
+    def test_pdf_preview_stacks_every_page(self, tmp_path: Path) -> None:
+        from PIL import Image
+
+        from conftest import make_pdf
+
+        source = tmp_path / "multi.pdf"
+        source.write_bytes(make_pdf(3))
+
+        def preview(*extra: str) -> tuple[int, int]:
+            out = tmp_path / f"preview{len(extra)}.png"
+            assert cli.main(["preview", "pdf", str(source), "-o", str(out), *extra]) == 0
+            with Image.open(out) as image:
+                return image.size
+
+        full_width, full_height = preview()
+        assert full_width == 576
+        one_width, one_height = preview("--pages", "1")
+        assert one_width == 576
+        assert full_height > one_height  # 3 ページ分は 1 ページ分より高い
+
+    def test_pdf_preview_does_not_touch_the_printer(
+        self, captured: FakeTransport, tmp_path: Path, pdf_path: Path
+    ) -> None:
+        cli.main(["preview", "pdf", str(pdf_path), "-o", str(tmp_path / "p.png")])
+        assert captured.data == b""
 
     def test_image_preview_writes_an_image(self, tmp_path: Path) -> None:
         from PIL import Image

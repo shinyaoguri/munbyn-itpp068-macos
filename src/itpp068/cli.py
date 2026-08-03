@@ -10,7 +10,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import __version__, code, device, fonts, raster
+from PIL import Image
+
+from . import __version__, code, device, fonts, pdf, raster
 from . import text as text_module
 from .errors import ITPP068Error
 from .printer import Printer
@@ -124,6 +126,58 @@ def _build_parser() -> argparse.ArgumentParser:
     image_parser.add_argument("--align", choices=_ALIGNS, default="center", help="揃え位置")
     add_finishing(image_parser)
 
+    print_parser = subparsers.add_parser(
+        "print",
+        help="ファイルの種類を判別してそのまま印字する (PDF / 画像 / テキスト)",
+        description=(
+            "PDF・画像・テキストを判別して印字する。"
+            "既定で印字後にカットする (--no-cut で抑止)。"
+        ),
+    )
+    print_parser.add_argument("path", type=Path, help="印字するファイル")
+    print_parser.add_argument(
+        "--pages", metavar="SPEC", help="PDF のページ指定 (例: 1-3,5)"
+    )
+    print_parser.add_argument(
+        "--rotate",
+        type=int,
+        choices=(0, 90, 180, 270),
+        default=0,
+        help="PDF の回転角。横長の資料は 90 にすると大きく印字できる",
+    )
+    print_parser.add_argument("--password", help="暗号化された PDF のパスワード")
+    dither_group = print_parser.add_mutually_exclusive_group()
+    dither_group.add_argument(
+        "--dither",
+        dest="dither",
+        action="store_true",
+        default=None,
+        help="誤差拡散を使う (写真中心のとき)",
+    )
+    dither_group.add_argument(
+        "--no-dither",
+        dest="dither",
+        action="store_false",
+        help="誤差拡散を使わず単純二値化する",
+    )
+    print_parser.add_argument(
+        "--threshold",
+        type=int,
+        help="二値化しきい値。文字が消えるなら上げる (PDF 既定 190 / 画像既定 128)",
+    )
+    print_parser.add_argument(
+        "--font-size", type=int, help="テキストファイルの字面サイズ (px)"
+    )
+    print_parser.add_argument(
+        "--align", choices=_ALIGNS, default="center", help="画像の揃え位置"
+    )
+    print_parser.add_argument(
+        "--feed", type=int, default=3, metavar="LINES", help="印字後に送る行数 (既定: 3)"
+    )
+    print_parser.add_argument(
+        "--no-cut", dest="cut", action="store_false", help="印字後にカットしない"
+    )
+
     feed_parser = subparsers.add_parser("feed", help="紙送りする")
     feed_parser.add_argument("lines", type=int, nargs="?", default=1, help="送る行数 (既定: 1)")
 
@@ -146,9 +200,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "preview", help="印字せず、組版結果を画像ファイルに書き出す"
     )
     preview_parser.add_argument(
-        "kind", choices=("text", "image"), help="プレビューする対象"
+        "kind", choices=("text", "image", "pdf"), help="プレビューする対象"
     )
-    preview_parser.add_argument("value", help="テキスト本文、または画像ファイルのパス")
+    preview_parser.add_argument(
+        "value", help="テキスト本文、または画像 / PDF ファイルのパス"
+    )
+    preview_parser.add_argument(
+        "--pages", metavar="SPEC", help="PDF のページ指定 (例: 1-3,5)"
+    )
+    preview_parser.add_argument(
+        "--rotate", type=int, choices=(0, 90, 180, 270), default=0, help="PDF の回転角"
+    )
+    preview_parser.add_argument("--threshold", type=int, help="二値化しきい値")
     preview_parser.add_argument(
         "-o", "--out", type=Path, default=Path("preview.png"), help="出力先 (既定: preview.png)"
     )
@@ -297,6 +360,25 @@ def _cmd_image(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_print(args: argparse.Namespace) -> int:
+    with _open_printer(args) as printer:
+        printer.print_file(
+            args.path,
+            pages=args.pages,
+            dither=args.dither,
+            threshold=args.threshold,
+            align=args.align,
+            font_size=args.font_size,
+            rotation=args.rotate,
+            password=args.password,
+        )
+        if args.feed:
+            printer.feed(args.feed)
+        if args.cut:
+            printer.cut()
+    return 0
+
+
 def _cmd_feed(args: argparse.Namespace) -> int:
     with _open_printer(args) as printer:
         printer.feed(args.lines)
@@ -356,6 +438,34 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _preview_pdf(args: argparse.Namespace) -> Image.Image:
+    """PDF の全ページを縦に連結した 1 枚の画像にする (印字される順に並ぶ)。"""
+    selected = (
+        pdf.parse_pages(args.pages, pdf.page_count(args.value)) if args.pages else None
+    )
+    rendered = [
+        raster.prepare_image(
+            page,
+            max_width=args.width,
+            dither=args.dither,
+            invert=args.invert,
+            canvas_width=args.width,
+            threshold=pdf.DEFAULT_THRESHOLD if args.threshold is None else args.threshold,
+        )
+        for page in pdf.render_pages(
+            args.value, width=args.width, pages=selected, rotation=args.rotate
+        )
+    ]
+    gap = pdf.DEFAULT_PAGE_GAP_DOTS
+    height = sum(page.height for page in rendered) + gap * (len(rendered) - 1)
+    sheet = Image.new("1", (args.width, height), 1)
+    top = 0
+    for page in rendered:
+        sheet.paste(page, (0, top))
+        top += page.height + gap
+    return sheet
+
+
 def _cmd_preview(args: argparse.Namespace) -> int:
     if args.kind == "text":
         style = TextStyle(
@@ -370,6 +480,8 @@ def _cmd_preview(args: argparse.Namespace) -> int:
         image = text_module.render_text(
             _read_text_argument(args.value), width=args.width, style=style
         )
+    elif args.kind == "pdf":
+        image = _preview_pdf(args)
     else:
         image = raster.prepare_image(
             args.value,
@@ -378,6 +490,7 @@ def _cmd_preview(args: argparse.Namespace) -> int:
             invert=args.invert,
             canvas_width=args.width,
             align=args.align,
+            **({} if args.threshold is None else {"threshold": args.threshold}),
         )
     try:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -397,6 +510,7 @@ _COMMANDS = {
     "qr": _cmd_qr,
     "barcode": _cmd_barcode,
     "image": _cmd_image,
+    "print": _cmd_print,
     "feed": _cmd_feed,
     "cut": _cmd_cut,
     "drawer": _cmd_drawer,
