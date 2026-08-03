@@ -7,8 +7,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import itpp068
+from conftest import make_pdf
 from itpp068 import FakeTransport, Printer, TextStyle
+from itpp068.documents import UnsupportedDocumentError
 from itpp068.errors import FontNotFoundError, ImageError, TransportError
+from itpp068.pdf import PdfError
+
+pytest.importorskip("pypdfium2", reason="PDF の印字には pypdfium2 が必要")
 
 RASTER_HEADER = b"\x1d\x76\x30\x00"
 
@@ -141,6 +147,156 @@ class TestImage:
     def test_rejects_missing_file(self, printer: Printer) -> None:
         with pytest.raises(ImageError, match="見つかりません"):
             printer.image("/nonexistent/logo.png")
+
+
+class TestPdf:
+    def test_emits_one_raster_block_per_page(
+        self, printer: Printer, transport: FakeTransport
+    ) -> None:
+        printer.pdf(make_pdf(3), page_gap_dots=0)
+        # ページごとに少なくとも 1 つの GS v 0 が出る (高さがあれば分割される)。
+        assert transport.data.count(RASTER_HEADER) >= 3
+
+    def test_raster_width_matches_print_width(
+        self, printer: Printer, transport: FakeTransport
+    ) -> None:
+        printer.pdf(make_pdf(1))
+        assert transport.data[4:6] == b"\x48\x00"  # 576 / 8 = 72
+
+    def test_page_gap_is_inserted_between_pages_only(
+        self, transport: FakeTransport
+    ) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf(3), page_gap_dots=16)
+        assert transport.data.count(b"\x1b\x4a\x10") == 2  # 3 ページなら間は 2 つ
+        assert not transport.data.startswith(b"\x1b\x4a")  # 先頭に余白は入れない
+
+    def test_no_gap_when_disabled(self, transport: FakeTransport) -> None:
+        Printer(transport).pdf(make_pdf(2), page_gap_dots=0)
+        assert b"\x1b\x4a" not in transport.data
+
+    def test_page_selection_by_list(self, transport: FakeTransport) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf(4), pages=[2], page_gap_dots=0)
+        one_page = len(transport.data)
+        transport.clear()
+        printer.pdf(make_pdf(4), pages=[2, 3], page_gap_dots=0)
+        assert len(transport.data) > one_page
+
+    def test_page_selection_by_spec_string(self, transport: FakeTransport) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf(4), pages="1-2", page_gap_dots=0)
+        by_spec = len(transport.data)
+        transport.clear()
+        printer.pdf(make_pdf(4), pages=[1, 2], page_gap_dots=0)
+        assert len(transport.data) == by_spec
+
+    def test_invalid_page_spec_is_reported(self, printer: Printer) -> None:
+        with pytest.raises(PdfError, match="存在しないページ"):
+            printer.pdf(make_pdf(2), pages="5")
+
+    def test_missing_pdf_is_reported(self, printer: Printer) -> None:
+        with pytest.raises(PdfError, match="見つかりません"):
+            printer.pdf("/nonexistent/report.pdf")
+
+
+class TestPrintFile:
+    def test_prints_a_pdf(
+        self, printer: Printer, transport: FakeTransport, pdf_path: Path
+    ) -> None:
+        printer.print_file(pdf_path)
+        assert transport.data.startswith(RASTER_HEADER)
+
+    def test_prints_an_image(
+        self, printer: Printer, transport: FakeTransport, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "logo.png"
+        Image.new("L", (64, 32), 0).save(path)
+        printer.print_file(path)
+        assert transport.data.startswith(RASTER_HEADER)
+
+    def test_prints_text(
+        self, printer: Printer, transport: FakeTransport, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "memo.txt"
+        path.write_text("日本語のメモ", encoding="utf-8")
+        printer.print_file(path)
+        assert transport.data.startswith(RASTER_HEADER)
+
+    def test_pdf_uses_a_higher_threshold_than_images(
+        self, transport: FakeTransport, pdf_path: Path
+    ) -> None:
+        # PDF の既定 (190) と画像の既定 (128) では二値化の結果が変わる。
+        printer = Printer(transport)
+        printer.print_file(pdf_path)
+        with_pdf_default = transport.data
+        transport.clear()
+        printer.pdf(pdf_path, threshold=128)
+        assert transport.data != with_pdf_default
+
+    def test_pages_is_rejected_for_non_pdf(
+        self, printer: Printer, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "memo.txt"
+        path.write_text("メモ", encoding="utf-8")
+        with pytest.raises(ValueError, match="pages は PDF"):
+            printer.print_file(path, pages="1")
+
+    def test_rotation_is_rejected_for_non_pdf(
+        self, printer: Printer, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "logo.png"
+        Image.new("L", (16, 16), 0).save(path)
+        with pytest.raises(ValueError, match="rotation は PDF"):
+            printer.print_file(path, rotation=90)
+
+    def test_unknown_file_type_is_reported(
+        self, printer: Printer, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "blob.dat"
+        path.write_bytes(b"\x00\x01\x02" * 40)
+        with pytest.raises(UnsupportedDocumentError, match="判別できない"):
+            printer.print_file(path)
+
+    def test_missing_file_is_reported(self, printer: Printer) -> None:
+        with pytest.raises(UnsupportedDocumentError, match="見つかりません"):
+            printer.print_file("/nonexistent/report.pdf")
+
+
+class TestOneLiners:
+    def test_print_file_feeds_and_cuts(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "memo.txt"
+        path.write_text("メモ", encoding="utf-8")
+        fake = FakeTransport()
+        monkeypatch.setattr(
+            Printer, "open", classmethod(lambda cls, **kwargs: cls(fake))
+        )
+        itpp068.print_file(path)
+        assert fake.data.endswith(b"\x1b\x64\x03" + b"\x1d\x56\x42\x28")
+        assert fake.closed
+
+    def test_print_file_can_skip_the_cut(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "memo.txt"
+        path.write_text("メモ", encoding="utf-8")
+        fake = FakeTransport()
+        monkeypatch.setattr(
+            Printer, "open", classmethod(lambda cls, **kwargs: cls(fake))
+        )
+        itpp068.print_file(path, cut=False, feed=0)
+        assert b"\x1d\x56" not in fake.data
+
+    def test_print_text_prints_and_cuts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = FakeTransport()
+        monkeypatch.setattr(
+            Printer, "open", classmethod(lambda cls, **kwargs: cls(fake))
+        )
+        itpp068.print_text("こんにちは", scale=2)
+        assert fake.data.startswith(RASTER_HEADER)
+        assert fake.data.endswith(b"\x1d\x56\x42\x28")
 
 
 class TestRule:

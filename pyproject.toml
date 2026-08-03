@@ -27,10 +27,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# PDF の印字に必要。pypdfium2 は Chrome の PDF エンジン (PDFium) のラッパーで、
+# BSD-3-Clause / Apache-2.0 かつ外部バイナリ不要の wheel が配布されている。
+pdf = ["pypdfium2>=4"]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
     "mypy>=1.11",
+    "pypdfium2>=4",
 ]
 
 [project.scripts]
@@ -65,5 +69,5 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["usb.*"]
+module = ["usb.*", "pypdfium2.*"]
 ignore_missing_imports = true

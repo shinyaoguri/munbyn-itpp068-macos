@@ -17,11 +17,14 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
-from . import code, commands, raster
+from . import code, commands, documents, raster
+from . import pdf as pdf_module
 from . import status as status_module
 from .code import BarcodeKind, HriPosition, QRErrorCorrection, QRModel
 from .fonts import FontSpec, font_spec
@@ -212,6 +215,125 @@ class Printer:
             self.raw(chunk)
         return self
 
+    def pdf(
+        self,
+        source: pdf_module.PdfSource,
+        *,
+        pages: Sequence[int] | str | None = None,
+        dither: bool = False,
+        threshold: int = pdf_module.DEFAULT_THRESHOLD,
+        supersample: int = pdf_module.DEFAULT_SUPERSAMPLE,
+        rotation: int = 0,
+        page_gap_dots: int = pdf_module.DEFAULT_PAGE_GAP_DOTS,
+        password: str | None = None,
+    ) -> Self:
+        """PDF を各ページごとにラスタ画像として印字する。
+
+        A4 の PDF を 80mm 幅へ収めると約 1/3 に縮む。縮小後の文字はアンチエイリアスで
+        淡くなるため、既定では誤差拡散を使わず高めのしきい値で二値化する。
+        横長の資料は ``rotation=90`` にすると大きく印字できる。
+
+        Args:
+            source: PDF のパス、またはバイト列。
+            pages: 印字するページ。``[1, 3]`` のような番号 (1 始まり) か、
+                ``"1-3,5"`` 形式の文字列。``None`` なら全ページ。
+            dither: 誤差拡散を使う。スキャンした写真中心の PDF 向け。
+            threshold: 二値化のしきい値。文字が消えるなら上げる。
+            supersample: 内部描画の倍率。大きいほど綺麗だが遅い。
+            rotation: 回転角 (0/90/180/270)。
+            page_gap_dots: ページ間に空ける余白 (ドット)。
+            password: 暗号化された PDF のパスワード。
+
+        Raises:
+            PdfError: pypdfium2 が未導入、PDF を開けない、引数が不正な場合。
+        """
+        selected: Sequence[int] | None
+        if isinstance(pages, str):
+            selected = pdf_module.parse_pages(
+                pages, pdf_module.page_count(source, password=password)
+            )
+        else:
+            selected = pages
+
+        rendered = pdf_module.render_pages(
+            source,
+            width=self.width_dots,
+            pages=selected,
+            supersample=supersample,
+            rotation=rotation,
+            password=password,
+        )
+        for index, page in enumerate(rendered):
+            if index and page_gap_dots:
+                self.feed_dots(page_gap_dots)
+            self.image(page, dither=dither, threshold=threshold, align="left")
+        return self
+
+    def print_file(
+        self,
+        source: str | os.PathLike[str],
+        *,
+        pages: Sequence[int] | str | None = None,
+        dither: bool | None = None,
+        threshold: int | None = None,
+        align: Align = "center",
+        font_size: int | None = None,
+        rotation: int = 0,
+        password: str | None = None,
+    ) -> Self:
+        """ファイルの種類を判別して、そのまま印字する。
+
+        PDF・画像・テキストに対応する。種類ごとに適した既定値が選ばれるので、
+        「とりあえずこのファイルを刷りたい」ときはこれを使う。
+
+        Args:
+            source: 印字するファイル。
+            pages: PDF のページ指定。PDF 以外に指定するとエラーになる。
+            dither: 誤差拡散の有無。``None`` なら種類ごとの既定
+                (PDF は使わない / 画像は使う)。
+            threshold: 二値化のしきい値。``None`` なら種類ごとの既定
+                (PDF は 190 / 画像は 128)。
+            align: 画像の揃え位置。
+            font_size: テキストの字面サイズ。
+            rotation: PDF の回転角。
+            password: PDF のパスワード。
+
+        Raises:
+            UnsupportedDocumentError: 印字方法を判別できないファイルの場合。
+            ValueError: ファイルの種類に対して意味のない引数を指定した場合。
+        """
+        kind = documents.detect_kind(source)
+
+        if kind == "pdf":
+            return self.pdf(
+                source,
+                pages=pages,
+                dither=False if dither is None else dither,
+                threshold=(
+                    pdf_module.DEFAULT_THRESHOLD if threshold is None else threshold
+                ),
+                rotation=rotation,
+                password=password,
+            )
+
+        if pages is not None:
+            raise ValueError(f"pages は PDF にのみ指定できます (このファイルは {kind})")
+        if rotation:
+            raise ValueError(f"rotation は PDF にのみ指定できます (このファイルは {kind})")
+
+        if kind == "image":
+            return self.image(
+                source,
+                align=align,
+                dither=True if dither is None else dither,
+                threshold=128 if threshold is None else threshold,
+            )
+
+        return self.text(
+            documents.read_text(source),
+            font_size=font_size if font_size is not None else self.default_font_size,
+        )
+
     def rule(self, *, thickness: int = 2, margin: int = 0) -> Self:
         """区切りの横線を引く。
 
@@ -361,3 +483,63 @@ class Printer:
 
     def _justified(self, align: Align) -> Printer._Justified:
         return Printer._Justified(self, align)
+
+
+# --- 1 行で済ませたいとき --------------------------------------------------
+#
+# 接続・紙送り・カット・後始末をまとめて行う。細かく制御したい場合は Printer を使う。
+
+
+def print_file(
+    source: str | os.PathLike[str],
+    *,
+    cut: bool = True,
+    feed: int = 3,
+    serial: str | None = None,
+    cups_queue: str | None = None,
+    width_dots: int = PRINT_WIDTH_DOTS,
+    **options: object,
+) -> None:
+    """ファイルを 1 行で印字する。
+
+        import itpp068
+        itpp068.print_file("report.pdf")
+
+    PDF・画像・テキストを種類に応じて印字し、紙送りしてカットする。
+    ``options`` は :meth:`Printer.print_file` にそのまま渡る。
+    """
+    with Printer.open(
+        serial=serial, cups_queue=cups_queue, width_dots=width_dots
+    ) as printer:
+        printer.print_file(source, **options)  # type: ignore[arg-type]
+        if feed:
+            printer.feed(feed)
+        if cut:
+            printer.cut()
+
+
+def print_text(
+    text: str,
+    *,
+    cut: bool = True,
+    feed: int = 3,
+    serial: str | None = None,
+    cups_queue: str | None = None,
+    width_dots: int = PRINT_WIDTH_DOTS,
+    **options: object,
+) -> None:
+    """文字列を 1 行で印字する。
+
+        import itpp068
+        itpp068.print_text("こんにちは、世界")
+
+    ``options`` は :meth:`Printer.text` にそのまま渡る。
+    """
+    with Printer.open(
+        serial=serial, cups_queue=cups_queue, width_dots=width_dots
+    ) as printer:
+        printer.text(text, **options)  # type: ignore[arg-type]
+        if feed:
+            printer.feed(feed)
+        if cut:
+            printer.cut()

@@ -26,6 +26,7 @@ from .device import (
     find_devices,
     receipt_printer_queues,
 )
+from .documents import UnsupportedDocumentError, detect_kind
 from .errors import (
     BarcodeDataError,
     DeviceNotFoundError,
@@ -36,7 +37,8 @@ from .errors import (
     TransportError,
 )
 from .fonts import FontSpec, available_fonts, font_spec, load_font, resolve_font
-from .printer import Printer
+from .pdf import PdfError
+from .printer import Printer, print_file, print_text
 from .raster import PRINT_WIDTH_DOTS, PRINT_WIDTH_DOTS_58MM
 from .status import PrinterStatus
 from .text import Align, TextStyle, render_text, wrap_text
@@ -69,6 +71,7 @@ __all__ = [
     "ITPP068Error",
     "ImageError",
     "NotBidirectionalError",
+    "PdfError",
     "Printer",
     "PrinterStatus",
     "QRErrorCorrection",
@@ -76,16 +79,20 @@ __all__ = [
     "TextStyle",
     "Transport",
     "TransportError",
+    "UnsupportedDocumentError",
     "UsbTransport",
     "__version__",
     "available_fonts",
     "cups_devices",
     "cups_queues",
+    "detect_kind",
     "find_device",
     "find_devices",
     "font_spec",
     "load_font",
     "open_transport",
+    "print_file",
+    "print_text",
     "receipt_printer_queues",
     "render_text",
     "resolve_font",
