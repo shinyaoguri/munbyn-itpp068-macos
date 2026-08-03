@@ -106,7 +106,9 @@ class TestRenderPages:
 
     def test_keeps_the_aspect_ratio(self) -> None:
         # 200x300pt のページなので、576 幅なら高さは 864 前後になる。
-        page = next(iter(pdf.render_pages(make_pdf(1, 200, 300), width=WIDTH)))
+        page = next(
+            iter(pdf.render_pages(make_pdf(1, 200, 300), width=WIDTH, trim=False))
+        )
         assert page.height == pytest.approx(WIDTH * 300 / 200, rel=0.01)
 
     def test_renders_ink(self) -> None:
@@ -150,9 +152,15 @@ class TestRenderPages:
 
     def test_rotation_swaps_the_fitted_edge(self) -> None:
         # 縦長 (200x300) を 90 度回すと横長になり、同じ幅なら高さが縮む。
-        upright = next(iter(pdf.render_pages(make_pdf(1, 200, 300), width=WIDTH)))
+        upright = next(
+            iter(pdf.render_pages(make_pdf(1, 200, 300), width=WIDTH, trim=False))
+        )
         turned = next(
-            iter(pdf.render_pages(make_pdf(1, 200, 300), width=WIDTH, rotation=90))
+            iter(
+                pdf.render_pages(
+                    make_pdf(1, 200, 300), width=WIDTH, rotation=90, trim=False
+                )
+            )
         )
         assert turned.height < upright.height
 
@@ -192,7 +200,13 @@ class TestPhotoBoxes:
         # ページ 200x300pt に (20,180)-(120,260) で配置。576 幅なので倍率 2.88。
         # PDF は左下原点なので上下が入れ替わる。
         page = next(
-            iter(pdf.render(make_pdf_with_image(width=200, height=300), width=WIDTH))
+            iter(
+                pdf.render(
+                    make_pdf_with_image(width=200, height=300),
+                    width=WIDTH,
+                    trim=False,
+                )
+            )
         )
         left, top, right, bottom = page.photo_boxes[0]
         assert left == pytest.approx(20 * 2.88, abs=2)
@@ -229,13 +243,180 @@ class TestPhotoBoxes:
         assert all(image.width == WIDTH for image in images)
 
 
+class TestTrim:
+    """ページ余白の切り詰め。
+
+    A4 の文書は左右に 15mm 前後の余白があり、そのまま 80mm 幅へ収めると
+    印字できる幅の 1〜2 割を白紙が占めてしまう。
+    """
+
+    @staticmethod
+    def margins(width: int = 40, height: int = 60) -> bytes:
+        """上下左右に大きな余白があり、中央にだけ描画があるページ。"""
+        # make_pdf は左上に矩形を置くので、余白の大きいページを別に作る。
+        return make_pdf_with_image(
+            width=200, height=300, box=(60, 120, 60 + width, 120 + height)
+        )
+
+    def test_trimming_enlarges_the_content(self) -> None:
+        source = self.margins()
+        untrimmed = next(iter(pdf.render(source, width=WIDTH, trim=False))).image
+        trimmed = next(iter(pdf.render(source, width=WIDTH, trim=True))).image
+        # 幅は印字幅に揃うので、拡大したぶん高さが伸びる。
+        assert trimmed.height > untrimmed.height
+
+    def test_trimming_is_on_by_default(self) -> None:
+        source = self.margins()
+        default = next(iter(pdf.render(source, width=WIDTH))).image
+        trimmed = next(iter(pdf.render(source, width=WIDTH, trim=True))).image
+        assert default.size == trimmed.size
+
+    def test_trimmed_output_has_ink_at_both_edges(self) -> None:
+        # 切り詰めた結果、左右の端まで内容が来ていること。
+        page = next(iter(pdf.render(self.margins(), width=WIDTH, trim=True))).image
+        columns = [
+            x
+            for x in range(page.width)
+            if any(page.getpixel((x, y)) < 245 for y in range(page.height))
+        ]
+        assert min(columns) < WIDTH * 0.03
+        assert max(columns) > WIDTH * 0.97
+
+    def test_margin_dots_keeps_white_space(self) -> None:
+        source = self.margins()
+        tight = next(iter(pdf.render(source, width=WIDTH, trim=True))).image
+        loose = next(
+            iter(pdf.render(source, width=WIDTH, trim=True, margin_dots=40))
+        ).image
+        # 余白を残したぶん内容は小さくなる (同じ幅により多くを詰め込むため)。
+        assert loose.height < tight.height
+
+    def test_rejects_negative_margin(self) -> None:
+        with pytest.raises(PdfError, match="margin_dots"):
+            list(pdf.render(make_pdf(1), margin_dots=-1))
+
+    def test_photo_boxes_follow_the_crop(self) -> None:
+        """切り詰めで原点がずれるので、埋め込み画像の位置も追従しなければならない。
+
+        画像だけが描かれたページなら、切り詰めた結果は画像そのものになる。
+        よって矩形の左上は出力の左上に来るはずで、ずれていればすぐ分かる。
+
+        テスト画像は右へ向かって白へ抜けるグラデーションなので、右端の淡い部分は
+        余白として切り落とされる (仕様どおり)。そのぶん右辺だけは出力より外側になる。
+        上下と左辺は、取りこぼし防止の 1 画素ぶんの余裕を除いて出力と一致する。
+        """
+        source = make_pdf_with_image(box=(20, 180, 120, 260), marker=False)
+        page = next(iter(pdf.render(source, width=WIDTH, trim=True)))
+        left, top, right, bottom = page.photo_boxes[0]
+        assert left == pytest.approx(0, abs=8)
+        assert top == pytest.approx(0, abs=8)
+        assert bottom == pytest.approx(page.image.height, abs=8)
+        assert right >= page.image.width
+
+    def test_photo_boxes_stay_on_the_image_after_trimming(self) -> None:
+        # 別の描画があるページでも、矩形の中身が階調画像であること。
+        page = next(iter(pdf.render(make_pdf_with_image(), width=WIDTH, trim=True)))
+        inside = page.image.crop(page.photo_boxes[0])
+        assert sum(inside.histogram()[40:216]) > 0
+        # 矩形の外 (余白側) には階調が無い。
+        outside = page.image.crop((0, 0, page.image.width, max(1, page.photo_boxes[0][1])))
+        assert sum(outside.histogram()[40:216]) < sum(inside.histogram()[40:216])
+
+
+class TestRotateCrop:
+    """``crop`` は回転後の座標系で解釈されるため、指定を回す必要がある。
+
+    間違えると pypdfium2 が「Crop exceeds page dimensions」で失敗するか、
+    意図しない辺が切り落とされる。
+    """
+
+    def test_no_rotation_passes_through(self) -> None:
+        assert pdf.rotate_crop((1, 2, 3, 4), 0) == (1, 2, 3, 4)
+
+    @pytest.mark.parametrize(
+        ("rotation", "expected"),
+        [(90, (2, 3, 4, 1)), (180, (3, 4, 1, 2)), (270, (4, 1, 2, 3))],
+    )
+    def test_quarter_turns_shift_the_edges(
+        self, rotation: int, expected: tuple[int, ...]
+    ) -> None:
+        assert pdf.rotate_crop((1, 2, 3, 4), rotation) == expected
+
+    def test_four_quarter_turns_return_to_the_start(self) -> None:
+        crop = (1.0, 2.0, 3.0, 4.0)
+        turned = crop
+        for _ in range(4):
+            turned = pdf.rotate_crop(turned, 90)
+        assert turned == crop
+
+    @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+    def test_trimming_reaches_both_edges_at_every_rotation(self, rotation: int) -> None:
+        source = make_pdf_with_image(width=200, height=300, box=(60, 120, 100, 180))
+        page = next(
+            iter(pdf.render(source, width=WIDTH, rotation=rotation, trim=True))
+        ).image
+        columns = [
+            x
+            for x in range(page.width)
+            if any(page.getpixel((x, y)) < 245 for y in range(page.height))
+        ]
+        assert min(columns) < WIDTH * 0.03
+        assert max(columns) > WIDTH * 0.97
+
+    def test_uniform_crop_across_pages_of_the_same_size(self) -> None:
+        """ページごとに切り詰めると、同じ資料なのに文字の大きさがばらつく。
+
+        ページの寸法が揃っているなら、全ページ共通の切り出し範囲を使う。
+        """
+        source = make_pdf(3, vary_content_width=True)
+
+        # ページを個別に指定すれば、内容の幅に応じて拡大率が変わる。
+        individually = {
+            next(iter(pdf.render(source, width=WIDTH, pages=[number]))).image.size
+            for number in (1, 2, 3)
+        }
+        assert len(individually) > 1, "テスト用 PDF の内容幅が揃ってしまっている"
+
+        # まとめて刷ると共通の切り出しになり、大きさが揃う。
+        together = {page.image.size for page in pdf.render(source, width=WIDTH)}
+        assert len(together) == 1
+
+    def test_pages_of_different_sizes_are_trimmed_individually(self) -> None:
+        """寸法が違うページを共通の切り出し範囲でまとめてはいけない。
+
+        小さいページに大きいページの範囲を当てると、切り落とし量がページを
+        はみ出して pypdfium2 が「Crop exceeds page dimensions」で失敗する。
+        """
+        source = make_pdf(3, vary_page_size=True)
+        pages = list(pdf.render(source, width=WIDTH))
+        assert len(pages) == 3
+        # ページごとに切り詰めるので、内容の位置が違えば出力の高さも揃わない。
+        assert len({page.image.size for page in pages}) > 1
+
+    def test_selected_pages_decide_the_common_crop(self) -> None:
+        # 共通化の範囲は「印字するページ」だけ。刷らないページの余白に引きずられない。
+        source = make_pdf(3, vary_content_width=True)
+        narrow = next(iter(pdf.render(source, width=WIDTH, pages=[1]))).image
+        with_wide = next(
+            iter(pdf.render(source, width=WIDTH, pages=[1, 3]))
+        ).image
+        assert narrow.size != with_wide.size
+
+    def test_blank_pages_do_not_break_trimming(self) -> None:
+        blank = make_pdf_with_image(box=(0, 0, 0, 0))
+        assert next(iter(pdf.render(blank, width=WIDTH, trim=True))).image.width == WIDTH
+
+
 class TestResourceCleanup:
     """開いた PDF を閉じないと、pypdfium2 が終了時に警告を出す。"""
 
-    @staticmethod
-    def _spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    opened = 0
+
+    def _spy(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         closed: list[str] = []
         original_open = pdf._open
+        self.opened = 0
+        spy = self
 
         def wrapped(source: object, password: object) -> object:
             document = original_open(source, password)  # type: ignore[arg-type]
@@ -246,6 +427,7 @@ class TestResourceCleanup:
 
                 def __getitem__(self, index: int) -> object:
                     page = document[index]
+                    spy.opened += 1
                     original_close = page.close
 
                     def close() -> None:
@@ -276,7 +458,8 @@ class TestResourceCleanup:
     ) -> None:
         closed = self._spy(monkeypatch)
         list(pdf.render_pages(make_pdf(2), width=WIDTH))
-        assert closed.count("page") == 2
+        # 切り詰めの下見でもページを開くため、枚数ではなく「開いたら必ず閉じる」を見る。
+        assert closed.count("page") == self.opened
         assert "document" in closed
 
     def test_abandoning_the_generator_still_closes_the_document(

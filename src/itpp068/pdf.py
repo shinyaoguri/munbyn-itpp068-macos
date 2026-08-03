@@ -159,11 +159,17 @@ class RenderedPage:
     photo_boxes: tuple[tuple[int, int, int, int], ...]
 
 
-def _photo_boxes(page: Any, scale: float, page_height: float) -> list[tuple[int, ...]]:
+def _photo_boxes(page: Any, scale: float, content: Box) -> list[tuple[int, ...]]:
     """ページに埋め込まれた画像の位置を、描画後の画素座標で返す。
 
     PDF は左下原点・y 上向き、描画結果は左上原点・y 下向きなので上下を入れ替える。
+    余白を切り詰めている場合は、切り出し範囲の左上が原点になる。
     位置は PDFium が保持している実際の値なので、見た目からの推測より確実。
+
+    Args:
+        page: 対象のページ。
+        scale: 描画倍率。
+        content: 描画した範囲 ``(left, bottom, right, top)`` (PDF 座標)。
     """
     try:
         import pypdfium2.raw as raw
@@ -172,6 +178,7 @@ def _photo_boxes(page: Any, scale: float, page_height: float) -> list[tuple[int,
     except Exception:
         return []  # 取得できない PDF でも印字自体は続けられるようにする
 
+    origin_x, content_top = content[0], content[3]
     boxes: list[tuple[int, ...]] = []
     for obj in objects:
         if getattr(obj, "type", None) != raw.FPDF_PAGEOBJ_IMAGE:
@@ -182,12 +189,125 @@ def _photo_boxes(page: Any, scale: float, page_height: float) -> list[tuple[int,
             continue
         boxes.append(
             (
-                round(left * scale),
-                round((page_height - top) * scale),
-                round(right * scale),
-                round((page_height - bottom) * scale),
+                round((left - origin_x) * scale),
+                round((content_top - top) * scale),
+                round((right - origin_x) * scale),
+                round((content_top - bottom) * scale),
             )
         )
+    return boxes
+
+
+#: 余白を検出するときの下見描画の幅 (ピクセル)。粗くてよいので小さくする。
+_PROBE_WIDTH = 200
+
+#: この値より暗い画素を「インクがある」とみなす。
+#: スキャン紙のわずかな地色を拾わないよう、真っ白より少し余裕を持たせる。
+_INK_THRESHOLD = 245
+
+type Box = tuple[float, float, float, float]
+
+
+def _ink_bbox(page: Any, page_width: float, page_height: float) -> Box | None:
+    """ページのうち実際に何か描かれている範囲を PDF 座標 (左下原点) で返す。
+
+    粗い解像度で一度描いてから、白でない画素の外接矩形を取る。ページに設定された
+    CropBox ではなく実際のインクの位置を見るので、余白がどれだけあっても切り詰められる。
+
+    Returns:
+        ``(left, bottom, right, top)``。真っ白なページなら ``None``。
+    """
+    if page_width <= 0 or page_height <= 0:
+        return None
+    try:
+        probe = page.render(scale=_PROBE_WIDTH / page_width).to_pil().convert("L")
+    except Exception:
+        return None
+    box = probe.point(lambda value: 255 if value < _INK_THRESHOLD else 0).getbbox()
+    if box is None:
+        return None
+
+    left, top, right, bottom = box
+    scale_x, scale_y = page_width / probe.width, page_height / probe.height
+    # 下見は粗いので、1 画素ぶん外側へ広げて取りこぼしを防ぐ。
+    return (
+        max(0.0, (left - 1) * scale_x),
+        max(0.0, page_height - (bottom + 1) * scale_y),
+        min(page_width, (right + 1) * scale_x),
+        min(page_height, page_height - (top - 1) * scale_y),
+    )
+
+
+def rotate_crop(crop: Box, rotation: int) -> Box:
+    """切り落とし量の指定を、回転後の座標系に合わせて回す。
+
+    pypdfium2 の ``crop`` は回転**後**の出力を基準に解釈される。90 度回すと
+    元の下辺が左辺に来るので、指定する順番もそれに合わせて入れ替える必要がある。
+    ここを間違えると「Crop exceeds page dimensions」で失敗するか、意図しない
+    位置が切り落とされる。
+
+    Args:
+        crop: 回転前の ``(左, 下, 右, 上)`` の切り落とし量。
+        rotation: 回転角 (0/90/180/270)。
+    """
+    left, bottom, right, top = crop
+    match rotation:
+        case 90:
+            return (bottom, right, top, left)
+        case 180:
+            return (right, top, left, bottom)
+        case 270:
+            return (top, left, bottom, right)
+        case _:
+            return crop
+
+
+def _content_boxes(
+    document: Any, targets: Sequence[int], margin_pt: float
+) -> dict[int, Box]:
+    """印字するページごとの切り出し範囲を決める。
+
+    ページの寸法が揃っている場合は全ページの和集合を使う。ページごとに切り詰めると
+    ページによって拡大率が変わり、同じ資料なのに文字の大きさがばらついてしまうため。
+    寸法が揃っていない場合はページ単位で切り詰める。
+    """
+    sizes: dict[int, tuple[float, float]] = {}
+    boxes: dict[int, Box] = {}
+    for number in dict.fromkeys(targets):
+        page = document[number - 1]
+        try:
+            page_width, page_height = page.get_size()
+            sizes[number] = (page_width, page_height)
+            boxes[number] = _ink_bbox(page, page_width, page_height) or (
+                0.0,
+                0.0,
+                page_width,
+                page_height,
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                page.close()
+
+    uniform = len({(round(w, 1), round(h, 1)) for w, h in sizes.values()}) == 1
+    if uniform and len(boxes) > 1:
+        merged = (
+            min(box[0] for box in boxes.values()),
+            min(box[1] for box in boxes.values()),
+            max(box[2] for box in boxes.values()),
+            max(box[3] for box in boxes.values()),
+        )
+        boxes = dict.fromkeys(boxes, merged)
+
+    if margin_pt:
+        boxes = {
+            number: (
+                max(0.0, box[0] - margin_pt),
+                max(0.0, box[1] - margin_pt),
+                min(sizes[number][0], box[2] + margin_pt),
+                min(sizes[number][1], box[3] + margin_pt),
+            )
+            for number, box in boxes.items()
+        }
     return boxes
 
 
@@ -199,6 +319,8 @@ def render(
     supersample: int = DEFAULT_SUPERSAMPLE,
     rotation: int = 0,
     password: str | None = None,
+    trim: bool = True,
+    margin_dots: int = 0,
 ) -> Iterator[RenderedPage]:
     """PDF の各ページを、埋め込み画像の位置とともに返す。
 
@@ -215,6 +337,8 @@ def render(
         supersample=supersample,
         rotation=rotation,
         password=password,
+        trim=trim,
+        margin_dots=margin_dots,
     )
 
 
@@ -226,6 +350,8 @@ def render_pages(
     supersample: int = DEFAULT_SUPERSAMPLE,
     rotation: int = 0,
     password: str | None = None,
+    trim: bool = True,
+    margin_dots: int = 0,
 ) -> Iterator[Image.Image]:
     """PDF の各ページを、幅 ``width`` のグレースケール画像として順に返す。
 
@@ -236,6 +362,8 @@ def render_pages(
         supersample: 内部描画の倍率。大きいほど綺麗だが遅く、メモリを使う。
         rotation: 回転角 (0/90/180/270)。横長の資料を 90 度回すと大きく印字できる。
         password: 暗号化された PDF のパスワード。
+        trim: ページの余白を切り詰め、内容を紙幅いっぱいに広げる。
+        margin_dots: 切り詰めたあとに残す余白 (出力側のドット数)。
 
     Yields:
         幅 ``width`` のモード ``"L"`` の画像。
@@ -250,6 +378,8 @@ def render_pages(
         supersample=supersample,
         rotation=rotation,
         password=password,
+        trim=trim,
+        margin_dots=margin_dots,
     ):
         yield rendered.image
 
@@ -262,6 +392,8 @@ def _render(
     supersample: int,
     rotation: int,
     password: str | None,
+    trim: bool,
+    margin_dots: int,
 ) -> Iterator[RenderedPage]:
     """描画の実体。``render`` と ``render_pages`` が共有する。"""
     if width <= 0:
@@ -270,6 +402,8 @@ def _render(
         raise PdfError(f"supersample は 1 以上でなければなりません: {supersample}")
     if rotation not in _ROTATIONS:
         raise PdfError(f"rotation は 0/90/180/270 のいずれかです: {rotation}")
+    if margin_dots < 0:
+        raise PdfError(f"margin_dots は 0 以上でなければなりません: {margin_dots}")
 
     with _document(source, password) as document:
         total = len(document)
@@ -283,18 +417,39 @@ def _render(
                 f"(この PDF は {total} ページです)"
             )
 
+        content: dict[int, Box] = {}
+        if trim:
+            first = document[0]
+            try:
+                reference_width = first.get_size()[0]
+            finally:
+                with contextlib.suppress(Exception):
+                    first.close()
+            # margin_dots は出力側の単位なので、いったん PDF の単位へ戻す。
+            margin_pt = margin_dots * reference_width / max(1, width)
+            content = _content_boxes(document, targets, margin_pt)
+
         for number in targets:
             page = document[number - 1]
             try:
                 page_width, page_height = page.get_size()
-                fitted = fitted_edge(page_width, page_height, rotation)
+                box = content.get(number, (0.0, 0.0, page_width, page_height))
+                box_width, box_height = box[2] - box[0], box[3] - box[1]
+                fitted = fitted_edge(box_width, box_height, rotation)
                 if fitted <= 0:
                     raise PdfError(
                         f"{number} ページ目のサイズが不正です: {page.get_size()}"
                     )
                 scale = width * supersample / fitted
+                # crop は各辺から切り落とす量を、回転後の座標系で指定する。
+                crop = rotate_crop(
+                    (box[0], box[1], page_width - box[2], page_height - box[3]),
+                    rotation,
+                )
                 try:
-                    rendered = page.render(scale=scale, rotation=rotation).to_pil()
+                    rendered = page.render(
+                        scale=scale, rotation=rotation, crop=crop
+                    ).to_pil()
                 except PdfError:
                     raise
                 except Exception as exc:
@@ -303,7 +458,9 @@ def _render(
                     ) from exc
                 # 回転すると PDF 座標と画素座標の対応が変わるため、
                 # 位置を保証できる回転なしのときだけ埋め込み画像を報告する。
-                boxes = _photo_boxes(page, scale, page_height) if rotation == 0 else []
+                boxes = (
+                    _photo_boxes(page, scale, box) if rotation == 0 else []
+                )
             finally:
                 with contextlib.suppress(Exception):
                     page.close()

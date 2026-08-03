@@ -7,12 +7,28 @@ import pytest
 from itpp068 import FakeTransport, Printer
 
 
-def make_pdf(pages: int = 1, width: int = 200, height: int = 300) -> bytes:
+def make_pdf(
+    pages: int = 1,
+    width: int = 200,
+    height: int = 300,
+    *,
+    vary_content_width: bool = False,
+    vary_page_size: bool = False,
+) -> bytes:
     """テスト用の最小構成 PDF を組み立てる。
 
     各ページの上部に黒い矩形を置く。位置はページごとにずらすので、どのページが
     描画されたかを画素の位置で見分けられる。外部ライブラリに依存せずに済むよう、
     PDF の構造を直接書き出す。
+
+    Args:
+        pages: ページ数。
+        width: ページ幅 (pt)。
+        height: ページ高さ (pt)。
+        vary_content_width: 矩形の幅もページごとに変える。余白の切り詰めを
+            ページ共通にしているか、ページ単位にしているかを見分けるのに使う。
+        vary_page_size: ページの寸法自体をページごとに変える。寸法が揃っていない
+            PDF で切り出し範囲を共通化してしまわないかを見分けるのに使う。
     """
     objects: list[bytes] = []
 
@@ -20,9 +36,17 @@ def make_pdf(pages: int = 1, width: int = 200, height: int = 300) -> bytes:
         objects.append(body)
         return len(objects)  # オブジェクト番号は 1 始まり
 
+    page_sizes = [
+        (width + index * 120 if vary_page_size else width, height)
+        for index in range(pages)
+    ]
+
     contents = []
     for index in range(pages):
-        stream = f"0 0 0 rg {10 + index * 15} {height - 60} 60 40 re f".encode()
+        rect_width = 40 + index * 40 if vary_content_width else 60
+        stream = (
+            f"0 0 0 rg {10 + index * 15} {height - 60} {rect_width} 40 re f".encode()
+        )
         contents.append(
             add(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
         )
@@ -31,7 +55,7 @@ def make_pdf(pages: int = 1, width: int = 200, height: int = 300) -> bytes:
     kids = [
         add(
             b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R >>"
-            % (pages_number, width, height, contents[index])
+            % (pages_number, page_sizes[index][0], page_sizes[index][1], contents[index])
         )
         for index in range(pages)
     ]
@@ -63,6 +87,7 @@ def make_pdf_with_image(
     width: int = 200,
     height: int = 300,
     box: tuple[int, int, int, int] = (20, 180, 120, 260),
+    marker: bool = True,
 ) -> bytes:
     """埋め込み画像を 1 つ持つ 1 ページの PDF を組み立てる。
 
@@ -72,6 +97,8 @@ def make_pdf_with_image(
         width: ページ幅 (pt)。
         height: ページ高さ (pt)。
         box: 画像を置く矩形 ``(left, bottom, right, top)``。PDF の座標 (左下原点)。
+        marker: 画像とは別に黒い矩形も置く。``False`` にすると画像だけのページに
+            なるので、余白の切り詰め範囲が画像の位置と一致する。
     """
     left, bottom, right, top = box
     # 横方向のグラデーション。中間調があるので、しきい値では潰れディザでは残る。
@@ -93,8 +120,9 @@ def make_pdf_with_image(
         b" /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length %d >>\nstream\n%s\nendstream"
         % (img_w, img_h, len(hex_data), hex_data)
     )
+    marker_op = f"0 0 0 rg 10 {height - 40} 40 20 re f " if marker else ""
     stream = (
-        f"0 0 0 rg 10 {height - 40} 40 20 re f "
+        f"{marker_op}"
         f"q {right - left} 0 0 {top - bottom} {left} {bottom} cm /Im0 Do Q"
     ).encode()
     content = add(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))

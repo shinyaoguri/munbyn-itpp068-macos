@@ -195,6 +195,20 @@ def _build_parser() -> argparse.ArgumentParser:
         "--photo-sharpen", type=float, default=0.8, help="画像の輪郭強調 (既定: 0.8)"
     )
     print_parser.add_argument(
+        "--no-trim",
+        dest="trim",
+        action="store_false",
+        help="PDF の余白を切り詰めず、ページ全体を紙幅に収める",
+    )
+    print_parser.add_argument(
+        "--margin",
+        dest="margin_dots",
+        type=int,
+        default=0,
+        metavar="DOTS",
+        help="余白を切り詰めたあとに残す余白 (ドット, 既定: 0)",
+    )
+    print_parser.add_argument(
         "--font-size", type=int, help="テキストファイルの字面サイズ (px)"
     )
     print_parser.add_argument(
@@ -241,6 +255,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--rotate", type=int, choices=(0, 90, 180, 270), default=0, help="PDF の回転角"
     )
     preview_parser.add_argument("--threshold", type=int, help="二値化しきい値")
+    preview_parser.add_argument(
+        "--no-trim", dest="trim", action="store_false", help="PDF の余白を切り詰めない"
+    )
+    preview_parser.add_argument(
+        "--margin", dest="margin_dots", type=int, default=0, metavar="DOTS",
+        help="切り詰めたあとに残す余白 (ドット)",
+    )
     preview_parser.add_argument(
         "-o", "--out", type=Path, default=Path("preview.png"), help="出力先 (既定: preview.png)"
     )
@@ -405,6 +426,8 @@ def _cmd_print(args: argparse.Namespace) -> int:
             photo_dither=args.photo_dither,
             photo_gamma=args.photo_gamma,
             photo_sharpen=args.photo_sharpen,
+            trim=args.trim,
+            margin_dots=args.margin_dots,
         )
         if args.feed:
             printer.feed(args.feed)
@@ -487,7 +510,12 @@ def _preview_pdf(args: argparse.Namespace) -> Image.Image:
             threshold=pdf.DEFAULT_THRESHOLD if args.threshold is None else args.threshold,
         )
         for page in pdf.render_pages(
-            args.value, width=args.width, pages=selected, rotation=args.rotate
+            args.value,
+            width=args.width,
+            pages=selected,
+            rotation=args.rotate,
+            trim=args.trim,
+            margin_dots=args.margin_dots,
         )
     ]
     gap = pdf.DEFAULT_PAGE_GAP_DOTS

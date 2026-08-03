@@ -239,6 +239,8 @@ class Printer:
         rotation: int = 0,
         page_gap_dots: int = pdf_module.DEFAULT_PAGE_GAP_DOTS,
         password: str | None = None,
+        trim: bool = True,
+        margin_dots: int = 0,
     ) -> Self:
         """PDF を各ページごとにラスタ画像として印字する。
 
@@ -291,6 +293,8 @@ class Printer:
             supersample=supersample,
             rotation=rotation,
             password=password,
+            trim=trim,
+            margin_dots=margin_dots,
         )
         for index, page in enumerate(rendered):
             if index and page_gap_dots:
@@ -333,6 +337,8 @@ class Printer:
         font_size: int | None = None,
         rotation: int = 0,
         password: str | None = None,
+        trim: bool = True,
+        margin_dots: int = 0,
     ) -> Self:
         """ファイルの種類を判別して、そのまま印字する。
 
@@ -353,6 +359,8 @@ class Printer:
             font_size: テキストの字面サイズ。
             rotation: PDF の回転角。
             password: PDF のパスワード。
+            trim: PDF の余白を切り詰めて紙幅いっぱいに広げる。
+            margin_dots: 切り詰めたあとに残す余白 (ドット)。
 
         Raises:
             UnsupportedDocumentError: 印字方法を判別できないファイルの場合。
@@ -373,6 +381,8 @@ class Printer:
                 photo_sharpen=photo_sharpen,
                 rotation=rotation,
                 password=password,
+                trim=trim,
+                margin_dots=margin_dots,
             )
 
         if pages is not None:
