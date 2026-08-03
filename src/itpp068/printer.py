@@ -17,12 +17,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
 from . import code, commands, raster
 from . import status as status_module
 from .code import BarcodeKind, HriPosition, QRErrorCorrection, QRModel
+from .fonts import FontSpec, font_spec
 from .raster import PRINT_WIDTH_DOTS, ImageSource
 from .status import PrinterStatus
 from .text import Align, TextStyle, render_text
@@ -141,6 +143,7 @@ class Printer:
         invert: bool = False,
         font_size: int | None = None,
         line_spacing: float = 1.25,
+        font: FontSpec | str | Path | None = None,
         style: TextStyle | None = None,
     ) -> Self:
         """日本語を含む任意のテキストを印字する。
@@ -157,6 +160,8 @@ class Printer:
             invert: 黒地に白抜きにする。
             font_size: 字面サイズ (ピクセル)。省略時は ``default_font_size``。
             line_spacing: 行送りの倍率。
+            font: 使うフォント。``"/path/to/font.ttf"`` や TTC のフェイスを選ぶ
+                ``"/path/to/font.ttc:2"`` の形式でも指定できる。
             style: これを渡すと上記の個別指定は無視される。
         """
         resolved = style or TextStyle(
@@ -167,6 +172,7 @@ class Printer:
             underline=underline,
             invert=invert,
             line_spacing=line_spacing,
+            font=font_spec(font) if font is not None else None,
         )
         image = render_text(text, width=self.width_dots, style=resolved)
         # 組版済みの画像は階調を持たないため、誤差拡散をかけると輪郭が濁る。

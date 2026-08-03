@@ -64,6 +64,11 @@ def _build_parser() -> argparse.ArgumentParser:
     text_parser.add_argument("text", help="印字する文字列。'-' で標準入力から読む")
     text_parser.add_argument("--scale", type=int, default=1, help="倍率 (1..8, 既定: 1)")
     text_parser.add_argument("--font-size", type=int, default=24, help="字面サイズ (px, 既定: 24)")
+    text_parser.add_argument(
+        "--font",
+        metavar="PATH[:INDEX]",
+        help="使うフォントファイル。TTC はフェイス番号を :N で指定できる",
+    )
     text_parser.add_argument("--bold", action="store_true", help="太字にする")
     text_parser.add_argument("--underline", action="store_true", help="下線を引く")
     text_parser.add_argument("--invert", action="store_true", help="黒地に白抜きにする")
@@ -149,6 +154,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     preview_parser.add_argument("--scale", type=int, default=1, help="倍率 (1..8)")
     preview_parser.add_argument("--font-size", type=int, default=24, help="字面サイズ (px)")
+    preview_parser.add_argument(
+        "--font", metavar="PATH[:INDEX]", help="使うフォントファイル"
+    )
     preview_parser.add_argument("--bold", action="store_true", help="太字にする")
     preview_parser.add_argument("--underline", action="store_true", help="下線を引く")
     preview_parser.add_argument("--invert", action="store_true", help="白黒を反転する")
@@ -244,6 +252,7 @@ def _cmd_text(args: argparse.Namespace) -> int:
             invert=args.invert,
             align=args.align,
             line_spacing=args.line_spacing,
+            font=args.font,
         )
         _finish(printer, args)
     return 0
@@ -356,6 +365,7 @@ def _cmd_preview(args: argparse.Namespace) -> int:
             underline=args.underline,
             invert=args.invert,
             align=args.align,
+            font=fonts.font_spec(args.font) if args.font else None,
         )
         image = text_module.render_text(
             _read_text_argument(args.value), width=args.width, style=style

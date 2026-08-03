@@ -14,7 +14,7 @@ from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .fonts import load_font
+from .fonts import FontSpec, load_font
 from .raster import PRINT_WIDTH_DOTS
 
 Align = Literal["left", "center", "right"]
@@ -56,6 +56,9 @@ class TextStyle:
     line_spacing: float = 1.25
     #: 白黒反転 (黒地に白抜き)。見出しに使う。
     invert: bool = False
+    #: 使うフォントを明示する。``None`` なら候補から自動で選ぶ。
+    #: 文字列やパスから作るには :func:`itpp068.fonts.font_spec` を使う。
+    font: FontSpec | None = None
 
     def __post_init__(self) -> None:
         if self.font_size <= 0:
@@ -223,7 +226,7 @@ def render_text(
     if width <= 0:
         raise ValueError(f"width は 1 以上でなければなりません: {width}")
     style = style or TextStyle()
-    font = load_font(style.pixel_size, bold=style.bold)
+    font = load_font(style.pixel_size, bold=style.bold, spec=style.font)
     lines = wrap_text(text, font, width)
 
     ascent, descent = font.getmetrics()
@@ -264,5 +267,5 @@ def render_text(
 def measure(text: str, *, width: int = PRINT_WIDTH_DOTS, style: TextStyle | None = None) -> int:
     """組版後の行数を返す (印字せずに分量を見積もりたいとき用)。"""
     style = style or TextStyle()
-    font = load_font(style.pixel_size, bold=style.bold)
+    font = load_font(style.pixel_size, bold=style.bold, spec=style.font)
     return len(wrap_text(text, font, width))

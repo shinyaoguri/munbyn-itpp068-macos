@@ -69,6 +69,28 @@ class TestTextCommand:
         assert cli.main(["text", "あ"]) == 0
         assert b"\x1d\x56" not in captured.data
 
+    def test_font_option_changes_the_output(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mincho = "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"
+        if not Path(mincho).is_file():
+            pytest.skip("ヒラギノ明朝が見つかりません")
+
+        def run(*extra: str) -> bytes:
+            # cli.main はジョブごとにトランスポートを閉じるため、毎回作り直す。
+            fake = FakeTransport()
+            monkeypatch.setattr(
+                cli.Printer, "open", staticmethod(lambda **kwargs: Printer(fake))
+            )
+            assert cli.main(["text", "明朝で印字", *extra]) == 0
+            return fake.data
+
+        assert run("--font", mincho) != run()
+
+    def test_missing_font_reports_an_error(
+        self, captured: FakeTransport, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cli.main(["text", "あ", "--font", "/nonexistent/font.ttf"]) == 1
+        assert "エラー" in capsys.readouterr().err
+
     def test_width_option_changes_raster_width(self, captured: FakeTransport) -> None:
         assert cli.main(["--width", "384", "text", "あ"]) == 0
         assert captured.data[4:6] == b"\x30\x00"  # 384 / 8 = 48

@@ -59,6 +59,31 @@ _ENV_REGULAR = "ITPP068_FONT"
 _ENV_BOLD = "ITPP068_FONT_BOLD"
 
 
+def font_spec(value: FontSpec | str | Path) -> FontSpec:
+    """フォント指定を :class:`FontSpec` に正規化する。
+
+    文字列は ``"/path/to/font.ttf"`` のほか、TTC のフェイスを選ぶ
+    ``"/path/to/font.ttc:2"`` 形式も受け付ける。
+
+    Raises:
+        FontNotFoundError: 指すファイルが存在しない場合。
+    """
+    if isinstance(value, FontSpec):
+        spec = value
+    elif isinstance(value, Path):
+        spec = FontSpec(value)
+    else:
+        path_part, _, index_part = value.rpartition(":")
+        spec = (
+            FontSpec(Path(path_part), int(index_part))
+            if path_part and index_part.isdigit()
+            else FontSpec(Path(value))
+        )
+    if not spec.path.is_file():
+        raise FontNotFoundError(f"フォントファイルがありません: {spec.path}")
+    return spec
+
+
 def _from_env(name: str) -> FontSpec | None:
     """``ITPP068_FONT=/path/to/font.ttc:2`` 形式の環境変数を解釈する。"""
     raw = os.environ.get(name)
@@ -126,15 +151,23 @@ def _from_fontconfig() -> FontSpec | None:
 
 
 @lru_cache(maxsize=64)
-def load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont:
+def load_font(
+    size: int, *, bold: bool = False, spec: FontSpec | None = None
+) -> ImageFont.FreeTypeFont:
     """指定サイズ (ピクセル) のフォントを読み込む。結果はキャッシュされる。
+
+    Args:
+        size: 字面の高さ (ピクセル)。
+        bold: 太字字面を使う。``spec`` を渡した場合は無視される。
+        spec: 使うフォントを明示する。省略時は候補から自動で選ぶ。
 
     Raises:
         FontNotFoundError: フォントが見つからない、または読み込めない場合。
     """
     if size <= 0:
         raise ValueError(f"size は 1 以上でなければなりません: {size}")
-    spec = resolve_font(bold=bold)
+    if spec is None:
+        spec = resolve_font(bold=bold)
     try:
         return ImageFont.truetype(str(spec.path), size, index=spec.index)
     except OSError as exc:

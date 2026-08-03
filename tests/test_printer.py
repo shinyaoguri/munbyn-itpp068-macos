@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from PIL import Image
 
 from itpp068 import FakeTransport, Printer, TextStyle
-from itpp068.errors import ImageError, TransportError
+from itpp068.errors import FontNotFoundError, ImageError, TransportError
 
 RASTER_HEADER = b"\x1d\x76\x30\x00"
 
@@ -82,6 +84,24 @@ class TestText:
         assert transport.data == encode(dither=False)
         # 二つの方式が実際に異なる出力になることも確かめておく。
         assert encode(dither=False) != encode(dither=True)
+
+    def test_font_can_be_specified_per_call(self, transport: FakeTransport) -> None:
+        from itpp068 import fonts
+
+        mincho = Path("/System/Library/Fonts/ヒラギノ明朝 ProN.ttc")
+        if not mincho.is_file():
+            pytest.skip("ヒラギノ明朝が見つかりません")
+        printer = Printer(transport)
+        printer.text("明朝体のテスト", font=str(mincho))
+        with_mincho = transport.data
+        transport.clear()
+        printer.text("明朝体のテスト")
+        assert with_mincho != transport.data
+        assert fonts.font_spec(str(mincho)).path == mincho
+
+    def test_unknown_font_path_is_reported(self, printer: Printer) -> None:
+        with pytest.raises(FontNotFoundError, match="ありません"):
+            printer.text("あ", font="/nonexistent/font.ttf")
 
     def test_default_font_size_is_used(self, transport: FakeTransport) -> None:
         Printer(transport, default_font_size=48).text("あ")

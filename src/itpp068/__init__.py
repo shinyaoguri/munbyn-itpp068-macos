@@ -35,6 +35,7 @@ from .errors import (
     NotBidirectionalError,
     TransportError,
 )
+from .fonts import FontSpec, available_fonts, font_spec, load_font, resolve_font
 from .printer import Printer
 from .raster import PRINT_WIDTH_DOTS, PRINT_WIDTH_DOTS_58MM
 from .status import PrinterStatus
@@ -63,6 +64,7 @@ __all__ = [
     "DeviceNotFoundError",
     "FakeTransport",
     "FontNotFoundError",
+    "FontSpec",
     "HriPosition",
     "ITPP068Error",
     "ImageError",
@@ -76,12 +78,16 @@ __all__ = [
     "TransportError",
     "UsbTransport",
     "__version__",
+    "available_fonts",
     "cups_devices",
     "cups_queues",
     "find_device",
     "find_devices",
+    "font_spec",
+    "load_font",
     "open_transport",
     "receipt_printer_queues",
     "render_text",
+    "resolve_font",
     "wrap_text",
 ]
