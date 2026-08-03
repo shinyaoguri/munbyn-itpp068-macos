@@ -4,20 +4,25 @@
     python examples/receipt.py            # 実際に印字する
     python examples/receipt.py --preview  # 印字せず preview.png に書き出す
 
-金額の桁揃えのように「1 行の中で左右に配置する」組版は、本ライブラリが
-標準では持っていない。ここでは全角/半角の文字幅を数えて空白で埋める例を示す。
+「商品名は左、金額は右」のように 1 行の中で左右に振り分ける組版は、本ライブラリの
+`Printer.text` だけでは書けない。日本語フォントは比例フォントで、半角スペースの幅
+(24px 指定で約 8px) が英数字の幅 (約 16〜18px) と一致しないため、空白を詰めても
+右端は揃わない。
+
+そこで Pillow で 1 行ぶんの画像を自分で組み、`Printer.image` で送る。これが本
+ライブラリで細かいレイアウトを行うときの基本形になる。
 """
 
 from __future__ import annotations
 
 import argparse
-import unicodedata
 from datetime import datetime
 
-from itpp068 import FakeTransport, Printer, TextStyle, render_text
+from PIL import Image, ImageDraw
 
-#: 半角 1 文字を 1 とした 1 行の文字数。字面 24px・印字幅 576 ドットなら 48。
-COLUMNS = 48
+from itpp068 import FakeTransport, Printer
+from itpp068.fonts import load_font
+from itpp068.raster import PRINT_WIDTH_DOTS
 
 ITEMS: list[tuple[str, int, int]] = [
     ("ブレンドコーヒー", 2, 480),
@@ -26,21 +31,36 @@ ITEMS: list[tuple[str, int, int]] = [
 ]
 
 
-def display_width(text: str) -> int:
-    """端末やモノスペース組版での見た目の幅 (半角を 1、全角を 2 として数える)。"""
-    return sum(2 if unicodedata.east_asian_width(c) in "FWA" else 1 for c in text)
+def row(
+    left: str,
+    right: str,
+    *,
+    width: int = PRINT_WIDTH_DOTS,
+    font_size: int = 24,
+    bold: bool = False,
+    line_spacing: float = 1.25,
+) -> Image.Image:
+    """左端と右端に文字を配置した 1 行ぶんの画像を作る。
 
+    左側が長くて右側とぶつかる場合は、左側を省略記号付きで詰める
+    (金額は必ず読めるようにする)。
+    """
+    font = load_font(font_size, bold=bold)
+    ascent, descent = font.getmetrics()
+    height = max(1, round((ascent + descent) * line_spacing))
 
-def justify(left: str, right: str, columns: int = COLUMNS) -> str:
-    """左右に寄せた 1 行を作る。収まらない場合は左側を切り詰める。"""
-    padding = columns - display_width(left) - display_width(right)
-    if padding >= 1:
-        return f"{left}{' ' * padding}{right}"
-    # 溢れる場合は左側を削る (右側の金額は必ず見えるようにする)
-    trimmed = left
-    while trimmed and display_width(trimmed) + display_width(right) + 1 > columns:
-        trimmed = trimmed[:-1]
-    return f"{trimmed} {right}"
+    available = width - font.getlength(right) - font.getlength("  ")
+    if font.getlength(left) > available:
+        while left and font.getlength(left + "…") > available:
+            left = left[:-1]
+        left += "…"
+
+    image = Image.new("L", (width, height), 255)
+    draw = ImageDraw.Draw(image)
+    baseline = (height - (ascent + descent)) // 2
+    draw.text((0, baseline), left, font=font, fill=0, anchor="la")
+    draw.text((width, baseline), right, font=font, fill=0, anchor="ra")
+    return image
 
 
 def build(printer: Printer) -> None:
@@ -48,26 +68,26 @@ def build(printer: Printer) -> None:
     subtotal = sum(price * count for _, count, price in ITEMS)
     tax = round(subtotal * 0.10)
     total = subtotal + tax
+    width = printer.width_dots
 
     printer.text("サンプル珈琲店", scale=2, bold=True, align="center")
     printer.text("東京都千代田区1-1-1 / TEL 03-0000-0000", align="center", font_size=18)
     printer.feed_dots(8)
     printer.rule()
 
-    printer.text(datetime.now().strftime("%Y/%m/%d %H:%M"), align="left", font_size=20)
+    printer.image(row("領収書", datetime.now().strftime("%Y/%m/%d %H:%M"), width=width))
     printer.feed_dots(8)
 
     for name, count, price in ITEMS:
-        printer.text(justify(f"{name} x{count}", f"￥{price * count:,}"))
+        printer.image(row(f"{name} x{count}", f"￥{price * count:,}", width=width))
 
     printer.rule(thickness=1)
-    printer.text(justify("小計", f"￥{subtotal:,}"))
-    printer.text(justify("消費税 (10%)", f"￥{tax:,}"))
+    printer.image(row("小計", f"￥{subtotal:,}", width=width))
+    printer.image(row("消費税 (10%)", f"￥{tax:,}", width=width))
     printer.rule(thickness=1)
-    printer.text(justify("合計", f"￥{total:,}"), scale=2, bold=True)
+    printer.image(row("合計", f"￥{total:,}", width=width, font_size=40, bold=True))
 
     printer.feed_dots(16)
-    printer.text("領収書の再発行はできません", align="center", font_size=18)
     printer.text("またのご来店をお待ちしております", align="center", font_size=18)
     printer.feed_dots(8)
 
@@ -83,19 +103,23 @@ def main() -> None:
     parser.add_argument(
         "--preview",
         action="store_true",
-        help="印字せず、テキスト部分の組版結果を preview.png に書き出す",
+        help="印字せず、送信バイト数と明細行の組版結果 (preview.png) を確認する",
     )
     args = parser.parse_args()
 
     if args.preview:
-        # 実際の送信内容を確認しつつ、感熱紙は消費しない。
         fake = FakeTransport()
         build(Printer(fake))
-        print(f"送信バイト数: {len(fake.data)}")
+        print(f"送信バイト数: {len(fake.data):,}")
 
-        lines = [justify(f"{n} x{c}", f"￥{p * c:,}") for n, c, p in ITEMS]
-        render_text("\n".join(lines), style=TextStyle()).save("preview.png")
-        print("preview.png に商品行の組版結果を書き出しました")
+        rows = [row(f"{n} x{c}", f"￥{p * c:,}") for n, c, p in ITEMS]
+        sheet = Image.new("L", (PRINT_WIDTH_DOTS, sum(r.height for r in rows)), 255)
+        y = 0
+        for rendered in rows:
+            sheet.paste(rendered, (0, y))
+            y += rendered.height
+        sheet.save("preview.png")
+        print("preview.png に明細行の組版結果を書き出しました")
         return
 
     with Printer.open() as printer:
