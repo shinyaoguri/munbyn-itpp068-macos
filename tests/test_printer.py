@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 import itpp068
-from conftest import make_pdf
+from conftest import make_pdf, make_pdf_with_image
 from itpp068 import FakeTransport, Printer, TextStyle
 from itpp068.documents import UnsupportedDocumentError
 from itpp068.errors import FontNotFoundError, ImageError, TransportError
@@ -198,6 +198,110 @@ class TestPdf:
     def test_missing_pdf_is_reported(self, printer: Printer) -> None:
         with pytest.raises(PdfError, match="見つかりません"):
             printer.pdf("/nonexistent/report.pdf")
+
+
+class TestPdfPhotoHandling:
+    """PDF 内の写真がしきい値で潰れないこと。"""
+
+    def test_region_aware_is_the_default(self, transport: FakeTransport) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf_with_image())
+        region_aware = transport.data
+        transport.clear()
+        printer.pdf(make_pdf_with_image(), dither="none")
+        assert region_aware != transport.data, "領域別が既定になっていません"
+
+    def test_region_aware_prints_fewer_black_dots_than_thresholding(
+        self, transport: FakeTransport
+    ) -> None:
+        # しきい値だけだと階調画像が真っ黒に潰れ、黒ドットが過剰になる。
+        def black_dots(**kwargs: object) -> int:
+            transport.clear()
+            Printer(transport).pdf(make_pdf_with_image(), **kwargs)  # type: ignore[arg-type]
+            return sum(bin(byte).count("1") for byte in transport.data)
+
+        assert black_dots() < black_dots(dither="none")
+
+    def test_explicit_dither_applies_to_the_whole_page(
+        self, transport: FakeTransport
+    ) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf_with_image(), dither="floyd-steinberg")
+        whole_page = transport.data
+        transport.clear()
+        printer.pdf(make_pdf_with_image())
+        assert whole_page != transport.data
+
+    def test_photo_gamma_changes_the_output(self, transport: FakeTransport) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf_with_image(), photo_gamma=1.0)
+        dark = transport.data
+        transport.clear()
+        printer.pdf(make_pdf_with_image(), photo_gamma=2.2)
+        assert dark != transport.data
+
+    def test_photo_dither_method_changes_the_output(
+        self, transport: FakeTransport
+    ) -> None:
+        printer = Printer(transport)
+        printer.pdf(make_pdf_with_image(), photo_dither="bayer")
+        bayer = transport.data
+        transport.clear()
+        printer.pdf(make_pdf_with_image(), photo_dither="atkinson")
+        assert bayer != transport.data
+
+    def test_pages_without_images_are_unaffected(
+        self, transport: FakeTransport
+    ) -> None:
+        # 写真がなければ領域別でも全体しきい値と同じ結果になる。
+        printer = Printer(transport)
+        printer.pdf(make_pdf(1))
+        region_aware = transport.data
+        transport.clear()
+        printer.pdf(make_pdf(1), dither="none")
+        assert region_aware == transport.data
+
+    def test_raster_width_is_still_the_print_width(
+        self, printer: Printer, transport: FakeTransport
+    ) -> None:
+        printer.pdf(make_pdf_with_image())
+        assert transport.data[4:6] == b"\x48\x00"  # 576 / 8 = 72
+
+
+class TestImageQualityOptions:
+    def test_dither_method_can_be_named(self, transport: FakeTransport) -> None:
+        printer = Printer(transport)
+        source = Image.new("L", (64, 16))
+        source.putdata([round(x * 255 / 63) for _ in range(16) for x in range(64)])
+        printer.image(source, dither="bayer")
+        bayer = transport.data
+        transport.clear()
+        printer.image(source, dither="atkinson")
+        assert bayer != transport.data
+
+    def test_bool_dither_still_works(self, transport: FakeTransport) -> None:
+        # 以前の API を壊さないこと。
+        printer = Printer(transport)
+        source = Image.new("L", (64, 16), 128)
+        printer.image(source, dither=True)
+        as_bool = transport.data
+        transport.clear()
+        printer.image(source, dither="floyd-steinberg")
+        assert as_bool == transport.data
+
+    def test_gamma_lightens_the_output(self, transport: FakeTransport) -> None:
+        def black_dots(**kwargs: object) -> int:
+            transport.clear()
+            source = Image.new("L", (64, 16))
+            source.putdata([round(x * 255 / 63) for _ in range(16) for x in range(64)])
+            Printer(transport).image(source, dither="atkinson", **kwargs)  # type: ignore[arg-type]
+            return sum(bin(byte).count("1") for byte in transport.data)
+
+        assert black_dots(gamma=2.0) < black_dots(gamma=1.0)
+
+    def test_unknown_dither_method_is_reported(self, printer: Printer) -> None:
+        with pytest.raises(ImageError, match="未対応の二値化方式"):
+            printer.image(Image.new("L", (16, 16), 128), dither="halftone")  # type: ignore[arg-type]
 
 
 class TestPrintFile:

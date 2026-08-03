@@ -114,10 +114,23 @@ def _build_parser() -> argparse.ArgumentParser:
     image_parser = subparsers.add_parser("image", help="画像を印字する")
     image_parser.add_argument("path", type=Path, help="画像ファイル")
     image_parser.add_argument(
+        "--dither",
+        choices=raster.DITHER_METHODS,
+        default="atkinson",
+        help="二値化の方式 (既定: atkinson)",
+    )
+    image_parser.add_argument(
         "--no-dither",
         dest="dither",
-        action="store_false",
-        help="誤差拡散をやめて単純二値化する (線画・ロゴ向け)",
+        action="store_const",
+        const="none",
+        help="ディザをやめて単純二値化する (線画・ロゴ向け)",
+    )
+    image_parser.add_argument(
+        "--gamma", type=float, default=1.0, help="二値化前のガンマ補正 (既定: 1.0)"
+    )
+    image_parser.add_argument(
+        "--sharpen", type=float, default=0.0, help="二値化前のシャープ強度 (既定: 0)"
     )
     image_parser.add_argument(
         "--threshold", type=int, default=128, help="二値化しきい値 (0..255, 既定: 128)"
@@ -150,20 +163,36 @@ def _build_parser() -> argparse.ArgumentParser:
     dither_group.add_argument(
         "--dither",
         dest="dither",
-        action="store_true",
+        choices=raster.DITHER_METHODS,
         default=None,
-        help="誤差拡散を使う (写真中心のとき)",
+        help="ページ全体をこの方式で二値化する (省略時、PDF は文字と画像で使い分ける)",
     )
     dither_group.add_argument(
         "--no-dither",
         dest="dither",
-        action="store_false",
-        help="誤差拡散を使わず単純二値化する",
+        action="store_const",
+        const="none",
+        help="ページ全体を単純二値化する",
     )
     print_parser.add_argument(
         "--threshold",
         type=int,
         help="二値化しきい値。文字が消えるなら上げる (PDF 既定 190 / 画像既定 128)",
+    )
+    print_parser.add_argument(
+        "--photo-dither",
+        choices=raster.DITHER_METHODS,
+        default="atkinson",
+        help="PDF 内の画像に使う二値化方式 (既定: atkinson)",
+    )
+    print_parser.add_argument(
+        "--photo-gamma",
+        type=float,
+        default=1.5,
+        help="PDF 内の画像のガンマ。大きいほど明るい (既定: 1.5)",
+    )
+    print_parser.add_argument(
+        "--photo-sharpen", type=float, default=0.0, help="PDF 内の画像のシャープ強度"
     )
     print_parser.add_argument(
         "--font-size", type=int, help="テキストファイルの字面サイズ (px)"
@@ -353,6 +382,8 @@ def _cmd_image(args: argparse.Namespace) -> int:
             args.path,
             dither=args.dither,
             threshold=args.threshold,
+            gamma=args.gamma,
+            sharpen=args.sharpen,
             invert=args.invert,
             align=args.align,
         )
@@ -371,6 +402,9 @@ def _cmd_print(args: argparse.Namespace) -> int:
             font_size=args.font_size,
             rotation=args.rotate,
             password=args.password,
+            photo_dither=args.photo_dither,
+            photo_gamma=args.photo_gamma,
+            photo_sharpen=args.photo_sharpen,
         )
         if args.feed:
             printer.feed(args.feed)

@@ -23,12 +23,14 @@ from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
+from PIL import Image
+
 from . import code, commands, documents, raster
 from . import pdf as pdf_module
 from . import status as status_module
 from .code import BarcodeKind, HriPosition, QRErrorCorrection, QRModel
 from .fonts import FontSpec, font_spec
-from .raster import PRINT_WIDTH_DOTS, ImageSource
+from .raster import PRINT_WIDTH_DOTS, DitherSpec, ImageSource
 from .status import PrinterStatus
 from .text import Align, TextStyle, render_text
 from .transport import Transport, open_transport
@@ -186,8 +188,10 @@ class Printer:
         source: ImageSource,
         *,
         align: Align = "center",
-        dither: bool = True,
+        dither: DitherSpec = "atkinson",
         threshold: int = 128,
+        gamma: float = 1.0,
+        sharpen: float = 0.0,
         invert: bool = False,
         max_width: int | None = None,
     ) -> Self:
@@ -196,9 +200,13 @@ class Printer:
         Args:
             source: Pillow の画像、または画像ファイルのパス。
             align: 印字幅の中での配置。
-            dither: ``True`` なら Floyd-Steinberg 誤差拡散 (写真向け)。
-                ``False`` なら単純二値化 (線画・文字・ロゴ向け)。
-            threshold: ``dither=False`` のときの二値化しきい値 (0..255)。
+            dither: 二値化の方式。``atkinson`` (既定) / ``floyd-steinberg`` /
+                ``bayer`` / ``none``。``True``/``False`` も受け付ける。
+                線画・文字・ロゴは ``none`` が綺麗。
+            threshold: ``none`` のときの二値化しきい値 (0..255)。
+            gamma: 二値化前のガンマ補正。1 より大きくすると明るくなる。
+                サーマルは暗く出るので、写真では 1.4〜1.8 が実用域。
+            sharpen: 二値化前のアンシャープマスクの強さ。0 で無効。
             invert: 白黒を反転する。
             max_width: 縮小先の最大幅。省略時は ``width_dots``。
         """
@@ -207,6 +215,8 @@ class Printer:
             max_width=max_width if max_width is not None else self.width_dots,
             dither=dither,
             threshold=threshold,
+            gamma=gamma,
+            sharpen=sharpen,
             invert=invert,
             canvas_width=self.width_dots,
             align=align,
@@ -220,8 +230,11 @@ class Printer:
         source: pdf_module.PdfSource,
         *,
         pages: Sequence[int] | str | None = None,
-        dither: bool = False,
+        dither: DitherSpec | None = None,
         threshold: int = pdf_module.DEFAULT_THRESHOLD,
+        photo_dither: DitherSpec = "atkinson",
+        photo_gamma: float = 1.5,
+        photo_sharpen: float = 0.0,
         supersample: int = pdf_module.DEFAULT_SUPERSAMPLE,
         rotation: int = 0,
         page_gap_dots: int = pdf_module.DEFAULT_PAGE_GAP_DOTS,
@@ -230,17 +243,28 @@ class Printer:
         """PDF を各ページごとにラスタ画像として印字する。
 
         A4 の PDF を 80mm 幅へ収めると約 1/3 に縮む。縮小後の文字はアンチエイリアスで
-        淡くなるため、既定では誤差拡散を使わず高めのしきい値で二値化する。
-        横長の資料は ``rotation=90`` にすると大きく印字できる。
+        淡くなるため、文字はしきい値で切る必要がある。しかし同じ処理を写真にかけると
+        真っ黒に潰れてしまう。
+
+        そこで既定では、**PDF に埋め込まれた画像の位置を PDFium から取得し、その矩形
+        だけディザをかけて、残りはしきい値で処理する**。位置は推測ではなく PDF が
+        保持している実際の値なので、文字と写真の境目で取り違えることがない。
+
+        ページ全体を同じ方式で処理したい場合は ``dither`` を明示する。
 
         Args:
             source: PDF のパス、またはバイト列。
             pages: 印字するページ。``[1, 3]`` のような番号 (1 始まり) か、
                 ``"1-3,5"`` 形式の文字列。``None`` なら全ページ。
-            dither: 誤差拡散を使う。スキャンした写真中心の PDF 向け。
-            threshold: 二値化のしきい値。文字が消えるなら上げる。
+            dither: 指定するとページ全体をこの方式で二値化する。``None`` (既定) は
+                領域別 (文字はしきい値、埋め込み画像は ``photo_dither``)。
+            threshold: 文字部分のしきい値。文字が消えるなら上げる。
+            photo_dither: 埋め込み画像に使う二値化方式。
+            photo_gamma: 埋め込み画像に適用するガンマ。1 より大きいほど明るくなる。
+            photo_sharpen: 埋め込み画像に適用するアンシャープマスクの強さ。
             supersample: 内部描画の倍率。大きいほど綺麗だが遅い。
-            rotation: 回転角 (0/90/180/270)。
+            rotation: 回転角 (0/90/180/270)。回転させると埋め込み画像の位置を
+                特定できないため、領域別は効かずページ全体が同じ処理になる。
             page_gap_dots: ページ間に空ける余白 (ドット)。
             password: 暗号化された PDF のパスワード。
 
@@ -255,7 +279,7 @@ class Printer:
         else:
             selected = pages
 
-        rendered = pdf_module.render_pages(
+        rendered = pdf_module.render(
             source,
             width=self.width_dots,
             pages=selected,
@@ -266,7 +290,28 @@ class Printer:
         for index, page in enumerate(rendered):
             if index and page_gap_dots:
                 self.feed_dots(page_gap_dots)
-            self.image(page, dither=dither, threshold=threshold, align="left")
+            if dither is None:
+                bitmap = raster.binarize_mixed(
+                    page.image,
+                    page.photo_boxes,
+                    threshold=threshold,
+                    photo_dither=photo_dither,
+                    photo_gamma=photo_gamma,
+                    photo_sharpen=photo_sharpen,
+                )
+                self._send_bitmap(bitmap)
+            else:
+                self.image(page.image, dither=dither, threshold=threshold, align="left")
+        return self
+
+    def _send_bitmap(self, bitmap: Image.Image) -> Self:
+        """二値化済みの画像を、印字幅に合わせてそのまま送る。"""
+        if bitmap.width % 8:
+            padded = Image.new("1", (-(-bitmap.width // 8) * 8, bitmap.height), 1)
+            padded.paste(bitmap, (0, 0))
+            bitmap = padded
+        for chunk in raster.raster_commands(bitmap):
+            self.raw(chunk)
         return self
 
     def print_file(
@@ -274,8 +319,11 @@ class Printer:
         source: str | os.PathLike[str],
         *,
         pages: Sequence[int] | str | None = None,
-        dither: bool | None = None,
+        dither: DitherSpec | None = None,
         threshold: int | None = None,
+        photo_dither: DitherSpec = "atkinson",
+        photo_gamma: float = 1.5,
+        photo_sharpen: float = 0.0,
         align: Align = "center",
         font_size: int | None = None,
         rotation: int = 0,
@@ -289,10 +337,13 @@ class Printer:
         Args:
             source: 印字するファイル。
             pages: PDF のページ指定。PDF 以外に指定するとエラーになる。
-            dither: 誤差拡散の有無。``None`` なら種類ごとの既定
-                (PDF は使わない / 画像は使う)。
+            dither: 二値化の方式。``None`` なら種類ごとの既定 (PDF は領域別 /
+                画像は ``atkinson``)。
             threshold: 二値化のしきい値。``None`` なら種類ごとの既定
                 (PDF は 190 / 画像は 128)。
+            photo_dither: PDF に埋め込まれた画像の二値化方式。
+            photo_gamma: PDF に埋め込まれた画像のガンマ。
+            photo_sharpen: PDF に埋め込まれた画像のシャープ強度。
             align: 画像の揃え位置。
             font_size: テキストの字面サイズ。
             rotation: PDF の回転角。
@@ -308,10 +359,13 @@ class Printer:
             return self.pdf(
                 source,
                 pages=pages,
-                dither=False if dither is None else dither,
+                dither=dither,  # None なら領域別
                 threshold=(
                     pdf_module.DEFAULT_THRESHOLD if threshold is None else threshold
                 ),
+                photo_dither=photo_dither,
+                photo_gamma=photo_gamma,
+                photo_sharpen=photo_sharpen,
                 rotation=rotation,
                 password=password,
             )
@@ -325,7 +379,7 @@ class Printer:
             return self.image(
                 source,
                 align=align,
-                dither=True if dither is None else dither,
+                dither="atkinson" if dither is None else dither,
                 threshold=128 if threshold is None else threshold,
             )
 

@@ -195,6 +195,50 @@ class TestPrintCommand:
 
         assert run() != run("--rotate", "90")
 
+    def test_region_aware_is_the_default_for_pdf(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from conftest import make_pdf_with_image
+
+        path = tmp_path / "paper.pdf"
+        path.write_bytes(make_pdf_with_image())
+
+        def run(*extra: str) -> bytes:
+            fake = FakeTransport()
+            monkeypatch.setattr(
+                cli.Printer, "open", staticmethod(lambda **kwargs: Printer(fake))
+            )
+            assert cli.main(["print", str(path), *extra]) == 0
+            return fake.data
+
+        # 領域別 (既定) と、ページ全体を単純二値化した場合とで結果が変わる。
+        assert run() != run("--no-dither")
+
+    def test_photo_options_change_the_output(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from conftest import make_pdf_with_image
+
+        path = tmp_path / "paper.pdf"
+        path.write_bytes(make_pdf_with_image())
+
+        def run(*extra: str) -> bytes:
+            fake = FakeTransport()
+            monkeypatch.setattr(
+                cli.Printer, "open", staticmethod(lambda **kwargs: Printer(fake))
+            )
+            assert cli.main(["print", str(path), *extra]) == 0
+            return fake.data
+
+        assert run("--photo-gamma", "1.0") != run("--photo-gamma", "2.2")
+        assert run("--photo-dither", "bayer") != run("--photo-dither", "atkinson")
+
+    def test_unknown_dither_method_is_rejected_by_the_parser(
+        self, pdf_path: Path
+    ) -> None:
+        with pytest.raises(SystemExit):
+            cli.main(["print", str(pdf_path), "--dither", "halftone"])
+
     def test_unknown_file_type_reports_an_error(
         self, captured: FakeTransport, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
