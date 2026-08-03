@@ -19,6 +19,7 @@ import os
 import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +147,77 @@ def parse_pages(spec: str, total: int) -> list[int]:
     return pages
 
 
+@dataclass(frozen=True)
+class RenderedPage:
+    """描画した 1 ページと、そのページに埋め込まれた画像の位置。"""
+
+    #: ページ番号 (1 始まり)。
+    number: int
+    #: 幅を揃えたモード ``"L"`` の画像。
+    image: Image.Image
+    #: 埋め込み画像の矩形 ``(left, top, right, bottom)``。``image`` と同じ画素座標。
+    photo_boxes: tuple[tuple[int, int, int, int], ...]
+
+
+def _photo_boxes(page: Any, scale: float, page_height: float) -> list[tuple[int, ...]]:
+    """ページに埋め込まれた画像の位置を、描画後の画素座標で返す。
+
+    PDF は左下原点・y 上向き、描画結果は左上原点・y 下向きなので上下を入れ替える。
+    位置は PDFium が保持している実際の値なので、見た目からの推測より確実。
+    """
+    try:
+        import pypdfium2.raw as raw
+
+        objects = list(page.get_objects())
+    except Exception:
+        return []  # 取得できない PDF でも印字自体は続けられるようにする
+
+    boxes: list[tuple[int, ...]] = []
+    for obj in objects:
+        if getattr(obj, "type", None) != raw.FPDF_PAGEOBJ_IMAGE:
+            continue
+        try:
+            left, bottom, right, top = obj.get_bounds()
+        except Exception:
+            continue
+        boxes.append(
+            (
+                round(left * scale),
+                round((page_height - top) * scale),
+                round(right * scale),
+                round((page_height - bottom) * scale),
+            )
+        )
+    return boxes
+
+
+def render(
+    source: PdfSource,
+    *,
+    width: int = PRINT_WIDTH_DOTS,
+    pages: Sequence[int] | None = None,
+    supersample: int = DEFAULT_SUPERSAMPLE,
+    rotation: int = 0,
+    password: str | None = None,
+) -> Iterator[RenderedPage]:
+    """PDF の各ページを、埋め込み画像の位置とともに返す。
+
+    引数は :func:`render_pages` と同じ。文字と写真で二値化を使い分けたいときに使う。
+
+    Note:
+        ``rotation`` を指定した場合、埋め込み画像の位置は返さない (空になる)。
+        回転後の座標対応が保証できないため。
+    """
+    yield from _render(
+        source,
+        width=width,
+        pages=pages,
+        supersample=supersample,
+        rotation=rotation,
+        password=password,
+    )
+
+
 def render_pages(
     source: PdfSource,
     *,
@@ -171,6 +243,27 @@ def render_pages(
     Raises:
         PdfError: PDF を開けない、引数が不正、または描画に失敗した場合。
     """
+    for rendered in _render(
+        source,
+        width=width,
+        pages=pages,
+        supersample=supersample,
+        rotation=rotation,
+        password=password,
+    ):
+        yield rendered.image
+
+
+def _render(
+    source: PdfSource,
+    *,
+    width: int,
+    pages: Sequence[int] | None,
+    supersample: int,
+    rotation: int,
+    password: str | None,
+) -> Iterator[RenderedPage]:
+    """描画の実体。``render`` と ``render_pages`` が共有する。"""
     if width <= 0:
         raise PdfError(f"width は 1 以上でなければなりません: {width}")
     if supersample < 1:
@@ -199,22 +292,30 @@ def render_pages(
                     raise PdfError(
                         f"{number} ページ目のサイズが不正です: {page.get_size()}"
                     )
+                scale = width * supersample / fitted
                 try:
-                    rendered = page.render(
-                        scale=width * supersample / fitted, rotation=rotation
-                    ).to_pil()
+                    rendered = page.render(scale=scale, rotation=rotation).to_pil()
                 except PdfError:
                     raise
                 except Exception as exc:
                     raise PdfError(
                         f"{number} ページ目を描画できません: {exc}"
                     ) from exc
+                # 回転すると PDF 座標と画素座標の対応が変わるため、
+                # 位置を保証できる回転なしのときだけ埋め込み画像を報告する。
+                boxes = _photo_boxes(page, scale, page_height) if rotation == 0 else []
             finally:
                 with contextlib.suppress(Exception):
                     page.close()
 
             image = rendered.convert("L")
             if image.width != width:
-                height = max(1, round(image.height * width / image.width))
+                ratio = width / image.width
+                height = max(1, round(image.height * ratio))
                 image = image.resize((width, height), Image.Resampling.LANCZOS)
-            yield image
+                boxes = [tuple(round(v * ratio) for v in box) for box in boxes]
+            yield RenderedPage(
+                number=number,
+                image=image,
+                photo_boxes=tuple(box for box in boxes),  # type: ignore[misc]
+            )

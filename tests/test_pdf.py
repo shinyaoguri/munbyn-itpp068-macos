@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import make_pdf
+from conftest import make_pdf, make_pdf_with_image
 from itpp068 import pdf
 from itpp068.pdf import PdfError
 
@@ -175,6 +175,58 @@ class TestRenderPages:
             for ss in (1, 2, 3)
         }
         assert len(sizes) == 1
+
+
+class TestPhotoBoxes:
+    """埋め込み画像の位置は PDFium が持つ実際の値から取る。
+
+    文字と写真で二値化を変えるための情報なので、位置がずれると
+    本文にディザがかかったり写真が潰れたりする。
+    """
+
+    def test_reports_embedded_images(self) -> None:
+        page = next(iter(pdf.render(make_pdf_with_image(), width=WIDTH)))
+        assert len(page.photo_boxes) == 1
+
+    def test_box_matches_the_declared_position(self) -> None:
+        # ページ 200x300pt に (20,180)-(120,260) で配置。576 幅なので倍率 2.88。
+        # PDF は左下原点なので上下が入れ替わる。
+        page = next(
+            iter(pdf.render(make_pdf_with_image(width=200, height=300), width=WIDTH))
+        )
+        left, top, right, bottom = page.photo_boxes[0]
+        assert left == pytest.approx(20 * 2.88, abs=2)
+        assert right == pytest.approx(120 * 2.88, abs=2)
+        assert top == pytest.approx((300 - 260) * 2.88, abs=2)
+        assert bottom == pytest.approx((300 - 180) * 2.88, abs=2)
+
+    def test_box_actually_contains_the_gradient(self) -> None:
+        page = next(iter(pdf.render(make_pdf_with_image(), width=WIDTH)))
+        inside = page.image.crop(page.photo_boxes[0])
+        # 埋め込んだのは階調画像なので、中間調が多数あるはず。
+        assert len({value for value in inside.histogram() if value}) > 5
+        assert sum(inside.histogram()[40:216]) > 0
+
+    def test_pages_without_images_report_none(self) -> None:
+        page = next(iter(pdf.render(make_pdf(1), width=WIDTH)))
+        assert page.photo_boxes == ()
+
+    def test_rotation_reports_no_boxes(self) -> None:
+        # 回転後の座標対応を保証できないため、位置は返さない。
+        page = next(
+            iter(pdf.render(make_pdf_with_image(), width=WIDTH, rotation=90))
+        )
+        assert page.photo_boxes == ()
+
+    def test_page_numbers_are_reported(self) -> None:
+        pages = list(pdf.render(make_pdf(3), width=WIDTH, pages=[3, 1]))
+        assert [page.number for page in pages] == [3, 1]
+
+    def test_render_pages_still_yields_plain_images(self) -> None:
+        # 以前からある API の戻り値は変えない。
+        images = list(pdf.render_pages(make_pdf(2), width=WIDTH))
+        assert all(image.mode == "L" for image in images)
+        assert all(image.width == WIDTH for image in images)
 
 
 class TestResourceCleanup:
