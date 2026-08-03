@@ -108,7 +108,7 @@ itpp068 print memo.txt            # テキスト（UTF-8 / Shift_JIS）
 
 itpp068 print report.pdf --pages 1-3,5   # ページを選ぶ
 itpp068 print slides.pdf --rotate 90     # 横長の資料を回して大きく刷る
-itpp068 print scan.pdf --dither          # スキャンした写真中心の PDF
+itpp068 print paper.pdf --photo-gamma 1.8 # PDF 内の写真を明るく
 itpp068 print report.pdf --threshold 210 # 文字が薄いとき濃くする
 itpp068 print report.pdf --no-cut        # カットしない
 ```
@@ -141,8 +141,8 @@ itpp068.print_file("report.pdf", cut=False, feed=0)   # 続けて何か刷りた
 
 | 種類 | 二値化 | しきい値 |
 | --- | --- | --- |
-| PDF | 単純二値化 | 190 |
-| 画像 | 誤差拡散 | 128 |
+| PDF | 文字はしきい値、埋め込み画像は Atkinson ディザ（[後述](#文字と写真は自動で使い分けられる)） | 190 |
+| 画像 | Atkinson ディザ | 128 |
 | テキスト | （組版してから単純二値化） | — |
 
 ### PDF の勘どころ
@@ -154,8 +154,36 @@ itpp068.print_file("report.pdf", cut=False, feed=0)   # 続けて何か刷りた
 - **文字が消えるなら `--threshold` を上げる。** 縮小後の文字はアンチエイリアスで
   淡い灰色になるため、画像用の既定 128 では消える。PDF の既定を 190 にしているのは
   そのため（実測で 128 はほぼ判読不能、160 で部分的に欠け、190 で安定）
-- **スキャン画像中心の PDF は `--dither`。** 連続階調は誤差拡散のほうが再現できる
 - **必要なページだけ刷る。** `--pages 1-3,5`。全ページ刷ると紙をかなり使う
+
+#### 文字と写真は自動で使い分けられる
+
+文字を読ませるにはしきい値で切る必要があるが、同じ処理を写真にかけると真っ黒に
+潰れる。逆に写真向けの誤差拡散を小さな文字にかけると滲んで読めなくなる。
+
+そこで **PDF に埋め込まれた画像の位置を PDFium から取得し、その矩形だけディザを
+かけて、残りはしきい値で処理する**。位置は見た目からの推測ではなく PDF が保持して
+いる実際の値なので、文字と写真の境目で取り違えることがない。
+
+```bash
+itpp068 print paper.pdf                        # 既定で領域別
+itpp068 print paper.pdf --photo-gamma 1.8      # 写真をもっと明るく
+itpp068 print paper.pdf --photo-dither bayer   # 写真の網点を規則的に
+itpp068 print scan.pdf --dither atkinson       # ページ全体を同じ方式で処理
+```
+
+| オプション | 既定 | 説明 |
+| --- | --- | --- |
+| `--photo-dither` | `atkinson` | 埋め込み画像の二値化方式 |
+| `--photo-gamma` | `1.5` | 埋め込み画像のガンマ。黒く沈むなら上げる |
+| `--photo-sharpen` | `0.0` | 埋め込み画像の輪郭強調 |
+| `--dither` | （領域別） | 指定するとページ全体をその方式で処理する |
+
+スキャンした PDF はページ全体が 1 枚の画像なので、領域別でも結果は変わらない
+（ページ全体がディザになる）。
+
+`--rotate` を指定すると回転後の座標対応を保証できないため、領域別は効かず
+ページ全体が同じ処理になる。
 
 ## CLI
 
@@ -170,7 +198,8 @@ cat memo.txt | itpp068 text -                    # 標準入力から
 itpp068 text "明朝で印字" --font "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"
 itpp068 qr "https://example.com" --size 8 --cut
 itpp068 barcode 491234567890 --type jan13 --cut  # チェックディジットは自動計算
-itpp068 image logo.png --no-dither --cut         # ロゴは誤差拡散なしが綺麗
+itpp068 image photo.jpg --gamma 1.5 --cut        # 写真は暗ければガンマを上げる
+itpp068 image logo.png --no-dither --cut         # ロゴはディザなしが綺麗
 
 itpp068 feed 3
 itpp068 cut
@@ -190,7 +219,8 @@ itpp068 preview pdf report.pdf -o preview.png    # 全ページを縦に連結
 | `--pages SPEC` | PDF のページ指定（`1-3,5`）。PDF 以外に指定するとエラー |
 | `--rotate {0,90,180,270}` | PDF の回転角 |
 | `--password PW` | 暗号化された PDF のパスワード |
-| `--dither` / `--no-dither` | 誤差拡散の有無。既定は種類ごと（PDF は使わない / 画像は使う）|
+| `--dither METHOD` | ページ全体をこの方式で処理する。省略時、PDF は領域別 |
+| `--photo-dither` / `--photo-gamma` / `--photo-sharpen` | PDF 内の画像の扱い（[詳細](#文字と写真は自動で使い分けられる)）|
 | `--threshold N` | 二値化しきい値。既定は種類ごと（PDF 190 / 画像 128）|
 | `--font-size PX` | テキストファイルの字面サイズ |
 | `--align` | 画像の揃え位置 |
@@ -371,23 +401,48 @@ with Printer.open() as p:
 形式は Pillow が読めるもの（PNG / JPEG / GIF / BMP / TIFF / WebP など）。
 **SVG は読めない**ので、先に PNG へラスタライズしておく。
 
-#### 誤差拡散としきい値の使い分け
+#### 二値化の方式を選ぶ
 
 プリンタは白か黒しか打てない。中間調をどう表現するかを `dither` で選ぶ。
 
 | 指定 | 方式 | 向いている画像 |
 | --- | --- | --- |
-| `dither=True`（既定） | Floyd-Steinberg 誤差拡散 | 写真、グラデーション、影のあるイラスト |
-| `dither=False` | しきい値による単純二値化 | ロゴ、線画、文字、アイコン、QR 画像 |
+| `"atkinson"`（既定） | 誤差の 6/8 だけ拡散し、残りは捨てる | 写真全般。コントラストが立ち、細部が読める |
+| `"floyd-steinberg"` | 誤差拡散の定番 | 階調を忠実に出したいとき |
+| `"bayer"` | 組織的ディザ（規則的な網点） | 平坦な面が多い図版、網点の見た目を揃えたいとき |
+| `"none"` | しきい値による単純二値化 | ロゴ、線画、文字、アイコン |
 
 ```python
-p.image("photo.jpg")                          # 写真 → 誤差拡散
-p.image("logo.png", dither=False)             # ロゴ → 単純二値化
-p.image("faint.png", dither=False, threshold=180)  # 薄い線も拾う
+p.image("photo.jpg")                            # 既定の atkinson
+p.image("photo.jpg", dither="floyd-steinberg")
+p.image("logo.png", dither="none")              # ロゴ → 単純二値化
+p.image("faint.png", dither="none", threshold=180)  # 薄い線も拾う
 ```
 
-`threshold`（既定 128）は `dither=False` のときだけ効く。値を上げるほど多くの画素が
+`True` / `False` も引き続き使える（それぞれ `floyd-steinberg` / `none`）。
+
+`threshold`（既定 128）は `"none"` のときだけ効く。値を上げるほど多くの画素が
 黒になる。**薄いロゴが消えるなら上げ、潰れるなら下げる。**
+
+#### 暗く潰れるときはガンマを上げる
+
+サーマルヘッドはドットが隣へ滲むため、原画より暗く出る。`gamma` で中間調を
+持ち上げると印字結果が原画に近づく。
+
+```python
+p.image("photo.jpg", gamma=1.5)              # 明るくする（1.4〜1.8 が実用域）
+p.image("photo.jpg", gamma=1.8, sharpen=0.8) # さらに輪郭を締める
+```
+
+| 引数 | 既定 | 説明 |
+| --- | --- | --- |
+| `gamma` | `1.0` | 1 より大きいほど明るい。写真が黒く沈むなら上げる |
+| `sharpen` | `0.0` | アンシャープマスクの強さ。縮小で甘くなった輪郭を締める |
+
+> **Atkinson はコントラストを強める方式であって「明るくする」方式ではない。**
+> 誤差の 2/8 を捨てるため、明部はより白く、暗部はより黒くなる（実測: 階調 200 の
+> 平坦面は理論値 0.216 に対し黒画素 0.148、階調 32 の面は完全な黒）。
+> 全体を明るくしたいときは `gamma` を使う。
 
 #### 大きさと配置
 
@@ -442,7 +497,8 @@ with Printer.open() as p:
     p.pdf("report.pdf", pages="1-3,5")               # ページ指定（文字列）
     p.pdf("report.pdf", pages=[1, 3])                # ページ指定（番号）
     p.pdf("slides.pdf", rotation=90)                 # 横長資料を回して大きく
-    p.pdf("scan.pdf", dither=True)                   # スキャン画像中心のとき
+    p.pdf("paper.pdf", photo_gamma=1.8)              # 写真をもっと明るく
+    p.pdf("scan.pdf", dither="atkinson")             # ページ全体を同じ方式で
     p.pdf("faint.pdf", threshold=210)                # 文字が薄いとき
     p.pdf("secret.pdf", password="...")              # 暗号化された PDF
     p.pdf("report.pdf", page_gap_dots=0)             # ページ間の余白をなくす
@@ -452,8 +508,11 @@ with Printer.open() as p:
 | 引数 | 既定 | 説明 |
 | --- | --- | --- |
 | `pages` | `None`（全ページ）| `[1, 3]` か `"1-3,5"` |
-| `dither` | `False` | 誤差拡散。スキャンした写真中心の PDF なら `True` |
-| `threshold` | `190` | 二値化しきい値。文字が消えるなら上げる |
+| `dither` | `None`（領域別）| 指定するとページ全体をその方式で処理する |
+| `threshold` | `190` | 文字部分のしきい値。文字が消えるなら上げる |
+| `photo_dither` | `"atkinson"` | 埋め込み画像の二値化方式 |
+| `photo_gamma` | `1.5` | 埋め込み画像のガンマ |
+| `photo_sharpen` | `0.0` | 埋め込み画像の輪郭強調 |
 | `supersample` | `2` | 内部描画の倍率。大きいほど綺麗だが遅い |
 | `rotation` | `0` | 0 / 90 / 180 / 270 |
 | `page_gap_dots` | `24` | ページ間の余白 |
@@ -706,6 +765,8 @@ CUPS 経由は片方向のため、`itpp068 status` は使えない。
 | 写真が真っ黒に潰れる | `dither=True`（既定）にする。単純二値化では中間調が表現できない |
 | PDF の文字が消える / 薄い | `--threshold` を上げる（既定 190、`210` 前後まで）。`--rotate 90` で拡大するのも有効 |
 | PDF の文字が潰れる | `--threshold` を下げる |
+| PDF 内の写真が真っ黒に潰れる | 既定で領域別に処理されるので通常は起きない。`--dither none` を明示していないか確認する。なお `--rotate` 指定時は領域別が効かない |
+| 写真が暗すぎる / 明るすぎる | `--photo-gamma` を上下させる（PDF）、`gamma=` を上下させる（画像）|
 | PDF が小さすぎて読めない | 横長なら `--rotate 90`。A4 縦は約 1/3 に縮むので、必要なページだけ刷る |
 | `PDF の印字には pypdfium2 が必要です` | `pip install 'itpp068[pdf]'` |
 | ロゴの背景が黒くなる | 透過 PNG は白として扱われる。背景が白でない画像は `invert` や `threshold` を見直す |
