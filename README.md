@@ -1,8 +1,23 @@
 # munbyn-itpp068-macos
 
 MUNBYN ITPP068（80mm ESC/POS サーマルレシートプリンタ）を macOS から使う Python
-ライブラリと CLI。**日本語・QR・バーコード・画像**を、ドライバのインストールなしで
-USB 経由から直接印字する。
+ライブラリと CLI。**PDF・画像・日本語テキスト・QR・バーコード**を、ドライバの
+インストールなしで USB 経由から直接印字する。
+
+いちばん簡単な使い方は、ファイルを渡すだけ。
+
+```bash
+itpp068 print report.pdf      # PDF・画像・テキストを判別して印字してカットする
+```
+
+```python
+import itpp068
+
+itpp068.print_file("report.pdf")
+itpp068.print_text("こんにちは、世界")
+```
+
+細かく組みたいときは `Printer` を使う。
 
 ```python
 from itpp068 import Printer
@@ -15,20 +30,19 @@ with Printer.open() as p:
     p.cut()
 ```
 
-```bash
-itpp068 text "こんにちは、世界" --scale 2 --align center --cut
-```
-
 ## 目次
 
 - [特徴](#特徴) / [動作確認済みの環境](#動作確認済みの環境) / [インストール](#インストール)
+- [とりあえず刷る](#とりあえず刷る) — [CLI の print](#cli-の-print) / [1 行で刷る](#1-行で刷る) / [PDF の勘どころ](#pdf-の勘どころ)
 - [CLI](#cli)
-- [ライブラリ](#ライブラリ) — [テキスト](#テキストを印字する) / [フォントを変える](#フォントを変える) / [画像](#画像を印字する) / [QR・バーコード](#qrとバーコードを印字する) / [紙送りとカット](#紙送りとカット) / [ステータス](#ステータスを調べる)
+- [ライブラリ](#ライブラリ) — [テキスト](#テキストを印字する) / [フォントを変える](#フォントを変える) / [画像](#画像を印字する) / [PDF](#pdf-を印字する) / [QR・バーコード](#qrとバーコードを印字する) / [紙送りとカット](#紙送りとカット) / [ステータス](#ステータスを調べる)
 - [細かいデザインをする](#細かいデザインをする)
 - [設計上の判断](#設計上の判断) / [トラブルシューティング](#トラブルシューティング) / [開発](#開発)
 
 ## 特徴
 
+- **ファイルを渡すだけで刷れる。** `itpp068 print` は PDF・画像・テキストを中身から
+  判別して、それぞれに適した設定で印字する。
 - **日本語がそのまま印字できる。** 本機の 2 バイト文字モードは GB18030（中国語）系で
   日本語の漢字が化けるため、テキストは Pillow でビットマップに組版してからラスタ画像
   として送る。折り返しと禁則処理（行頭の句読点・閉じ括弧、行末の開き括弧）は自動。
@@ -65,7 +79,7 @@ brew install libusb
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
+.venv/bin/pip install -e '.[pdf]'    # PDF を刷らないなら extras は不要
 ```
 
 接続を確認する。`USB プリンタ:` の欄に `04b8:0e20 ... 双方向` が出れば準備完了。
@@ -74,6 +88,75 @@ python3 -m venv .venv
 .venv/bin/itpp068 devices
 ```
 
+| extras | 追加されるもの |
+| --- | --- |
+| （なし） | テキスト・画像・QR・バーコード |
+| `[pdf]` | PDF の印字（`pypdfium2`） |
+| `[dev]` | 上記すべて + pytest / ruff / mypy |
+
+## とりあえず刷る
+
+### CLI の print
+
+`itpp068 print` はファイルの**中身**を見て種類を判別する。拡張子が無くても、
+拡張子が実態と食い違っていても正しく扱える。
+
+```bash
+itpp068 print report.pdf          # PDF
+itpp068 print photo.jpg           # 画像
+itpp068 print memo.txt            # テキスト（UTF-8 / Shift_JIS）
+
+itpp068 print report.pdf --pages 1-3,5   # ページを選ぶ
+itpp068 print slides.pdf --rotate 90     # 横長の資料を回して大きく刷る
+itpp068 print scan.pdf --dither          # スキャンした写真中心の PDF
+itpp068 print report.pdf --threshold 210 # 文字が薄いとき濃くする
+itpp068 print report.pdf --no-cut        # カットしない
+```
+
+他のサブコマンドと違い、`print` は**既定で紙送りとカットまで行う**（「とりあえず
+刷る」ためのコマンドなので）。抑止するには `--no-cut` / `--feed 0` を使う。
+
+刷る前に確認したいときは `preview`。全ページを縦に連結した 1 枚の画像になる。
+
+```bash
+itpp068 preview pdf report.pdf --pages 1-2 --rotate 90 -o check.png
+```
+
+### 1 行で刷る
+
+接続・紙送り・カット・後始末をまとめて行う。
+
+```python
+import itpp068
+
+itpp068.print_file("report.pdf")
+itpp068.print_file("report.pdf", pages="1-3", rotation=90)
+itpp068.print_file("photo.jpg")
+itpp068.print_text("こんにちは、世界", scale=2, align="center")
+
+itpp068.print_file("report.pdf", cut=False, feed=0)   # 続けて何か刷りたいとき
+```
+
+種類ごとの既定値は自動で選ばれる。
+
+| 種類 | 二値化 | しきい値 |
+| --- | --- | --- |
+| PDF | 単純二値化 | 190 |
+| 画像 | 誤差拡散 | 128 |
+| テキスト | （組版してから単純二値化） | — |
+
+### PDF の勘どころ
+
+**A4 を 80mm 幅に収めると約 1/3 に縮む。** 10pt の本文は 3.4pt 相当になり、
+203dpi では約 10 ドットの高さになる。読めはするが余裕はない。
+
+- **横長の資料は `--rotate 90`。** 幅いっぱいに使えるので文字が大きくなる
+- **文字が消えるなら `--threshold` を上げる。** 縮小後の文字はアンチエイリアスで
+  淡い灰色になるため、画像用の既定 128 では消える。PDF の既定を 190 にしているのは
+  そのため（実測で 128 はほぼ判読不能、160 で部分的に欠け、190 で安定）
+- **スキャン画像中心の PDF は `--dither`。** 連続階調は誤差拡散のほうが再現できる
+- **必要なページだけ刷る。** `--pages 1-3,5`。全ページ刷ると紙をかなり使う
+
 ## CLI
 
 ```bash
@@ -81,6 +164,7 @@ itpp068 devices                                  # 認識状況とフォント�
 itpp068 status                                   # 用紙・カバー・エラーの状態
 itpp068 selftest                                 # 全機能のテストページを印字
 
+itpp068 print report.pdf                         # 種類を判別してそのまま印字
 itpp068 text "こんにちは" --scale 2 --align center --cut
 cat memo.txt | itpp068 text -                    # 標準入力から
 itpp068 text "明朝で印字" --font "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"
@@ -96,7 +180,22 @@ itpp068 raw < payload.bin                        # 生の ESC/POS を送る
 # 印字せずに組版結果を確認する（感熱紙を消費しない）
 itpp068 preview text "日本語の折り返しを確認する長い文章です" -o preview.png
 itpp068 preview image logo.png -o preview.png    # 二値化の結果を確認
+itpp068 preview pdf report.pdf -o preview.png    # 全ページを縦に連結
 ```
+
+### `print` のオプション
+
+| オプション | 説明 |
+| --- | --- |
+| `--pages SPEC` | PDF のページ指定（`1-3,5`）。PDF 以外に指定するとエラー |
+| `--rotate {0,90,180,270}` | PDF の回転角 |
+| `--password PW` | 暗号化された PDF のパスワード |
+| `--dither` / `--no-dither` | 誤差拡散の有無。既定は種類ごと（PDF は使わない / 画像は使う）|
+| `--threshold N` | 二値化しきい値。既定は種類ごと（PDF 190 / 画像 128）|
+| `--font-size PX` | テキストファイルの字面サイズ |
+| `--align` | 画像の揃え位置 |
+| `--feed N` | 印字後に送る行数（既定 3）|
+| `--no-cut` | 印字後にカットしない（既定はカットする）|
 
 ### 共通オプション
 
@@ -333,6 +432,43 @@ from itpp068.raster import prepare_image
 prepare_image("logo.png", dither=False, threshold=160).save("check.png")
 ```
 
+### PDF を印字する
+
+`pip install 'itpp068[pdf]'` が必要。
+
+```python
+with Printer.open() as p:
+    p.pdf("report.pdf")                              # 全ページ
+    p.pdf("report.pdf", pages="1-3,5")               # ページ指定（文字列）
+    p.pdf("report.pdf", pages=[1, 3])                # ページ指定（番号）
+    p.pdf("slides.pdf", rotation=90)                 # 横長資料を回して大きく
+    p.pdf("scan.pdf", dither=True)                   # スキャン画像中心のとき
+    p.pdf("faint.pdf", threshold=210)                # 文字が薄いとき
+    p.pdf("secret.pdf", password="...")              # 暗号化された PDF
+    p.pdf("report.pdf", page_gap_dots=0)             # ページ間の余白をなくす
+    p.cut()
+```
+
+| 引数 | 既定 | 説明 |
+| --- | --- | --- |
+| `pages` | `None`（全ページ）| `[1, 3]` か `"1-3,5"` |
+| `dither` | `False` | 誤差拡散。スキャンした写真中心の PDF なら `True` |
+| `threshold` | `190` | 二値化しきい値。文字が消えるなら上げる |
+| `supersample` | `2` | 内部描画の倍率。大きいほど綺麗だが遅い |
+| `rotation` | `0` | 0 / 90 / 180 / 270 |
+| `page_gap_dots` | `24` | ページ間の余白 |
+| `password` | `None` | 暗号化された PDF のパスワード |
+
+ページ数を先に知りたいときや、画像として取り出したいときは `itpp068.pdf` を直接使う。
+
+```python
+from itpp068 import pdf
+
+print(pdf.page_count("report.pdf"))
+for page in pdf.render_pages("report.pdf", width=576, pages=[1, 2]):
+    page.save(...)          # モード "L" の Pillow 画像
+```
+
 ### QRとバーコードを印字する
 
 これらはプリンタ側がシンボルを生成する。画像化しないので高速で読み取り精度も高い。
@@ -533,6 +669,16 @@ print(fake.data[:16].hex(" "))
 行末へ押し込むぶら下げは印字幅を超えうる。超えた行はラスタ化の際に無言で切り落とされて
 文字が消えるため採用せず、前行の末尾を次行へ送る追い出しで解消する。
 
+### PDF の描画には pypdfium2 を使う
+
+`pypdfium2` は Chrome の PDF エンジン（PDFium）のラッパーで、BSD-3-Clause /
+Apache-2.0 かつ外部バイナリの導入を必要としない自己完結した wheel が配布されている。
+`PyMuPDF` は AGPL のため、本プロジェクトのライセンスを縛らないよう採用していない。
+`pdf2image` は poppler の別途導入が要る。
+
+PDF は必須依存にせず `[pdf]` の extras に置いた。PDF を刷らない用途では
+`Pillow` と `pyusb` だけで動く。
+
 ### トランスポートは 2 系統
 
 既定は **libusb 直結**（`sudo` 不要、双方向でステータスが読める）。libusb が使えない
@@ -558,6 +704,10 @@ CUPS 経由は片方向のため、`itpp068 status` は使えない。
 | 印字が薄い / かすれる | DIP スイッチ SW-3 で印字濃度を DARK にする。`bold=True` か重いウェイトのフォントも有効 |
 | 細い線が消える | 線を 2 ドット以上にする。画像は `dither=False` にして `threshold` を上げる |
 | 写真が真っ黒に潰れる | `dither=True`（既定）にする。単純二値化では中間調が表現できない |
+| PDF の文字が消える / 薄い | `--threshold` を上げる（既定 190、`210` 前後まで）。`--rotate 90` で拡大するのも有効 |
+| PDF の文字が潰れる | `--threshold` を下げる |
+| PDF が小さすぎて読めない | 横長なら `--rotate 90`。A4 縦は約 1/3 に縮むので、必要なページだけ刷る |
+| `PDF の印字には pypdfium2 が必要です` | `pip install 'itpp068[pdf]'` |
 | ロゴの背景が黒くなる | 透過 PNG は白として扱われる。背景が白でない画像は `invert` や `threshold` を見直す |
 | 右端が切れる | `--width 384`（58mm 設定）を試す。DIP スイッチ SW-3 の 58mm 設定と合っているか確認する |
 | 日本語が四角（豆腐）になる | `itpp068 devices` でフォントが検出されているか確認し、無ければ `ITPP068_FONT` を設定する |
