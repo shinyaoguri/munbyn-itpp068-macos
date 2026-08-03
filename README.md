@@ -10,7 +10,6 @@ from itpp068 import Printer
 with Printer.open() as p:
     p.text("ご来店ありがとうございます", scale=2, bold=True, align="center")
     p.rule()
-    p.text("合計  ￥1,280", align="right")
     p.qr("https://example.com")
     p.feed(3)
     p.cut()
@@ -19,6 +18,14 @@ with Printer.open() as p:
 ```bash
 itpp068 text "こんにちは、世界" --scale 2 --align center --cut
 ```
+
+## 目次
+
+- [特徴](#特徴) / [動作確認済みの環境](#動作確認済みの環境) / [インストール](#インストール)
+- [CLI](#cli)
+- [ライブラリ](#ライブラリ) — [テキスト](#テキストを印字する) / [フォントを変える](#フォントを変える) / [画像](#画像を印字する) / [QR・バーコード](#qrとバーコードを印字する) / [紙送りとカット](#紙送りとカット) / [ステータス](#ステータスを調べる)
+- [細かいデザインをする](#細かいデザインをする)
+- [設計上の判断](#設計上の判断) / [トラブルシューティング](#トラブルシューティング) / [開発](#開発)
 
 ## 特徴
 
@@ -61,13 +68,11 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 ```
 
-接続を確認する。
+接続を確認する。`USB プリンタ:` の欄に `04b8:0e20 ... 双方向` が出れば準備完了。
 
 ```bash
 .venv/bin/itpp068 devices
 ```
-
-`USB プリンタ:` の欄に `04b8:0e20 ... 双方向` が出れば準備完了。
 
 ## CLI
 
@@ -78,6 +83,7 @@ itpp068 selftest                                 # 全機能のテストペー�
 
 itpp068 text "こんにちは" --scale 2 --align center --cut
 cat memo.txt | itpp068 text -                    # 標準入力から
+itpp068 text "明朝で印字" --font "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"
 itpp068 qr "https://example.com" --size 8 --cut
 itpp068 barcode 491234567890 --type jan13 --cut  # チェックディジットは自動計算
 itpp068 image logo.png --no-dither --cut         # ロゴは誤差拡散なしが綺麗
@@ -89,85 +95,443 @@ itpp068 raw < payload.bin                        # 生の ESC/POS を送る
 
 # 印字せずに組版結果を確認する（感熱紙を消費しない）
 itpp068 preview text "日本語の折り返しを確認する長い文章です" -o preview.png
+itpp068 preview image logo.png -o preview.png    # 二値化の結果を確認
 ```
 
-主なオプション:
+### 共通オプション
+
+| オプション | 説明 |
+| --- | --- |
+| `--width DOTS` | 印字幅。80mm は 576（既定）、58mm は 384 |
+| `--serial SERIAL` | プリンタが複数あるときシリアル番号で選ぶ |
+| `--cups-queue NAME` | USB ではなく CUPS の raw キューへ送る |
+
+### `text` / `preview text` のオプション
 
 | オプション | 説明 |
 | --- | --- |
 | `--scale N` | 倍率（1..8）。`--font-size` × `--scale` の大きさで描画する |
-| `--font-size PX` | 字面サイズ。既定 24px。576 ÷ 24 = 全角 24 文字/行 |
+| `--font-size PX` | 字面サイズ。既定 24px |
+| `--font PATH[:INDEX]` | 使うフォント。TTC は `:2` のようにフェイス番号を付ける |
+| `--bold` | 太字（1 段重いウェイトのフォントを使う） |
+| `--underline` | 下線 |
+| `--invert` | 黒地に白抜き |
 | `--align` | `left` / `center` / `right` |
-| `--bold` `--underline` `--invert` | 太字 / 下線 / 白抜き |
-| `--cut` `--feed N` | 印字後にカット / 紙送り |
-| `--width DOTS` | 印字幅。80mm は 576、58mm は 384 |
-| `--serial` | プリンタが複数あるときシリアル番号で選ぶ |
-| `--cups-queue` | USB ではなく CUPS の raw キューへ送る |
+| `--line-spacing N` | 行送りの倍率（既定 1.25） |
+| `--feed N` `--cut` | 印字後に紙送り / カット |
 
 ## ライブラリ
+
+### テキストを印字する
+
+```python
+from itpp068 import Printer
+
+with Printer.open() as p:
+    p.text("見出し", scale=2, bold=True, align="center")
+    p.text("本文。長い日本語も自動で折り返され、禁則処理が効きます。")
+    p.text("右寄せ", align="right")
+    p.text("黒地に白抜き", invert=True, align="center")
+    p.text("下線つき", underline=True)
+    p.feed(3)
+    p.cut()
+```
+
+`\n` は強制改行になる。それ以外は印字幅に合わせて自動で折り返す。
+
+#### スタイル
+
+| 引数 | 既定 | 説明 |
+| --- | --- | --- |
+| `font_size` | `24` | 字面の高さ（ピクセル）。全角 1 文字の幅とほぼ等しい |
+| `scale` | `1` | 倍率（1..8）。`font_size * scale` の大きさで描画する |
+| `bold` | `False` | 太字。ヒラギノ W3 → W6 のように 1 段重いウェイトへ切り替える |
+| `underline` | `False` | 下線 |
+| `align` | `"left"` | `left` / `center` / `right` |
+| `line_spacing` | `1.25` | 行送りの倍率 |
+| `invert` | `False` | 黒地に白抜き |
+| `font` | `None` | 使うフォント（後述） |
+
+同じスタイルを何度も使うなら `TextStyle` にまとめる。
 
 ```python
 from itpp068 import Printer, TextStyle
 
-with Printer.open() as p:
-    p.text("見出し", scale=2, bold=True, align="center", invert=True)
-    p.rule(thickness=2)
-    p.text("本文。長い日本語も自動で折り返され、禁則処理が効きます。")
-    p.image("logo.png", dither=False, align="center")
-    p.qr("https://example.com/日本語も可", size=8, error_correction="H")
-    p.barcode("491234567890", kind="jan13")
-    p.pdf417("PDF417 のデータ")
-    p.feed(3)
-    p.cut()
+HEADING = TextStyle(font_size=32, bold=True, align="center", invert=True)
+BODY = TextStyle(font_size=24, line_spacing=1.4)
 
-    state = p.status()
-    print(state.describe(), state.problems())
+with Printer.open() as p:
+    p.text("お知らせ", style=HEADING)
+    p.text("本日は臨時休業とさせていただきます。", style=BODY)
+```
+
+#### 1 行に入る文字数
+
+印字幅 576 ドットでの実測値。半角は比例フォントなので目安（`A` 基準）。
+
+| `font_size` | 全角 | 半角 | 用途の目安 |
+| --- | --- | --- | --- |
+| 16 | 36 | 48 | 註釈・但し書き |
+| 20 | 28 | 38 | 副見出し・日付 |
+| **24** | **24** | **32** | **本文（既定）** |
+| 32 | 18 | 24 | 小見出し |
+| 48 | 12 | 16 | 見出し |
+| 72 | 8 | 10 | 大見出し |
+
+印字せずに行数だけ知りたいときは `measure()` を使う。
+
+```python
+from itpp068.text import measure
+
+print(measure("長い文章…", style=TextStyle(font_size=20)))  # -> 3
+```
+
+### フォントを変える
+
+既定は macOS 標準のヒラギノ角ゴシック（通常 W3 / 太字 W6）。変える方法は 3 つある。
+
+**1. 呼び出しごとに指定する** — 一番細かく制御できる。
+
+```python
+MINCHO = "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc"
+
+with Printer.open() as p:
+    p.text("角ゴシック（既定）")
+    p.text("明朝体で印字", font=MINCHO)
+    p.text("TTC のフェイスを選ぶ", font="/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc:2")
+```
+
+`TextStyle` にも同じものを持たせられる。文字列やパスからは `font_spec()` で変換する。
+
+```python
+from itpp068 import TextStyle, font_spec
+
+MINCHO_HEADING = TextStyle(font_size=40, align="center", font=font_spec(MINCHO))
+```
+
+**2. 環境変数で既定を差し替える** — プロセス全体に効く。CLI からも使える。
+
+```bash
+export ITPP068_FONT="/path/to/NotoSansJP-Regular.ttf"
+export ITPP068_FONT_BOLD="/path/to/NotoSansJP-Bold.ttf"
+export ITPP068_FONT="/path/to/font.ttc:2"   # TTC のフェイス番号は末尾に付ける
+```
+
+**3. 候補リストを書き換える** — アプリ側で恒久的に既定を変えたいとき。
+
+```python
+from pathlib import Path
+from itpp068 import fonts
+
+fonts.REGULAR_CANDIDATES = (fonts.FontSpec(Path("/path/to/Regular.otf")),)
+fonts.BOLD_CANDIDATES = (fonts.FontSpec(Path("/path/to/Bold.otf")),)
+fonts.resolve_font.cache_clear()   # 解決結果はキャッシュされるので忘れずに
+```
+
+#### 使えるフォントを調べる
+
+```bash
+itpp068 devices        # 末尾に「利用できる日本語フォント」が出る
+```
+
+```python
+from itpp068 import available_fonts, resolve_font
+
+print(resolve_font())            # 実際に使われるフォント
+print(available_fonts())         # 候補のうち実在するもの
+```
+
+#### フォント選びの勘どころ
+
+感熱紙は 203dpi で、細い線は飛びやすく太い線は潰れやすい。
+
+- **本文にはゴシック体（サンセリフ）**が向く。明朝体はハネや払いが 24px では潰れる
+- **かすれるなら太字か重いウェイト**へ。`bold=True` か、W3 の代わりに W4/W5 を既定にする
+- **潰れるなら軽いウェイト**へ。W0〜W2 も入っている
+- TTC は書体の詰め合わせ。`itpp068 devices` に出る `index=` がフェイス番号
+
+### 画像を印字する
+
+#### 読み込ませ方
+
+`Printer.image()` は **ファイルパスでも Pillow の画像オブジェクトでも**受け取る。
+
+```python
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image
+
+with Printer.open() as p:
+    p.image("logo.png")                       # パス（文字列）
+    p.image(Path("assets") / "logo.png")      # pathlib.Path
+    p.image(Image.open("photo.jpg"))          # Pillow の画像
+    p.image(Image.open(BytesIO(data)))        # メモリ上のバイト列から
+```
+
+形式は Pillow が読めるもの（PNG / JPEG / GIF / BMP / TIFF / WebP など）。
+**SVG は読めない**ので、先に PNG へラスタライズしておく。
+
+#### 誤差拡散としきい値の使い分け
+
+プリンタは白か黒しか打てない。中間調をどう表現するかを `dither` で選ぶ。
+
+| 指定 | 方式 | 向いている画像 |
+| --- | --- | --- |
+| `dither=True`（既定） | Floyd-Steinberg 誤差拡散 | 写真、グラデーション、影のあるイラスト |
+| `dither=False` | しきい値による単純二値化 | ロゴ、線画、文字、アイコン、QR 画像 |
+
+```python
+p.image("photo.jpg")                          # 写真 → 誤差拡散
+p.image("logo.png", dither=False)             # ロゴ → 単純二値化
+p.image("faint.png", dither=False, threshold=180)  # 薄い線も拾う
+```
+
+`threshold`（既定 128）は `dither=False` のときだけ効く。値を上げるほど多くの画素が
+黒になる。**薄いロゴが消えるなら上げ、潰れるなら下げる。**
+
+#### 大きさと配置
+
+```python
+p.image("logo.png", align="center")           # 既定は center
+p.image("logo.png", align="left")
+p.image("banner.png", max_width=400)          # 400 ドット幅に縮小
+p.image("logo.png", invert=True)              # 白黒反転
+```
+
+- 印字幅（既定 576 ドット）**より広い画像は縦横比を保って自動で縮小**される
+- 狭い画像は拡大されない。大きく出したいなら呼び出し側でリサイズする
+- 揃え位置は印字幅いっぱいのキャンバスにホスト側で配置して決めるので、プリンタの
+  設定に依存しない
+
+**203dpi なので 8 ドット ≒ 1mm。** 幅 40mm のロゴなら 320 ドットで用意する。
+
+```python
+from PIL import Image
+
+logo = Image.open("logo.png")
+logo = logo.resize((320, round(logo.height * 320 / logo.width)), Image.Resampling.LANCZOS)
+p.image(logo, dither=False)
+```
+
+#### 透過 PNG
+
+透明部分は**白**（＝印字しない）として扱う。ロゴの背景が黒く潰れることはない。
+
+#### 印字前に結果を確認する
+
+二値化の結果は実際に印字するまで分かりにくい。`preview` で確かめる。
+
+```bash
+itpp068 preview image logo.png -o check.png              # 誤差拡散
+itpp068 preview image logo.png --no-dither -o check.png  # 単純二値化
+```
+
+```python
+from itpp068.raster import prepare_image
+
+prepare_image("logo.png", dither=False, threshold=160).save("check.png")
+```
+
+### QRとバーコードを印字する
+
+これらはプリンタ側がシンボルを生成する。画像化しないので高速で読み取り精度も高い。
+
+```python
+with Printer.open() as p:
+    p.qr("https://example.com/日本語も可")          # 既定 size=8, 誤り訂正 M
+    p.qr("重要な情報", size=10, error_correction="H")
+    p.barcode("491234567890", kind="jan13")        # チェックディジットは自動計算
+    p.barcode("ITEM-0001", kind="code128", height=100, hri="below")
+    p.pdf417("PDF417 のデータ")
+```
+
+| 種別 | `kind` | データの制約 |
+| --- | --- | --- |
+| JAN13 / EAN13 | `jan13` `ean13` | 12 桁（チェックディジット自動計算）or 13 桁 |
+| JAN8 / EAN8 | `jan8` `ean8` | 7 桁 or 8 桁 |
+| UPC-A / UPC-E | `upca` `upce` | 11 or 12 桁 / 6,7,8,11,12 桁 |
+| CODE39 | `code39` | `0-9 A-Z SP $ % + - . /` |
+| CODE128 | `code128` | ASCII（コードセット `{B` を自動で補う） |
+| CODE93 / ITF / CODABAR | `code93` `itf` `codabar` | ASCII / 偶数桁の数字 / `A`〜`D` で始まり終わる |
+
+QR は既定で UTF-8 として埋め込むので、日本語もそのまま渡せる。読み取れないときは
+`size` を大きく（8 以上）、`error_correction="H"` にする。
+
+### 紙送りとカット
+
+```python
+p.rule()                       # 太さ 2 ドットの横線
+p.rule(thickness=1, margin=40) # 細い線を左右 40 ドット空けて
+p.feed(3)                      # 3 行ぶん紙送り
+p.feed_dots(16)                # 16 ドット（約 2mm）の余白
+p.cut()                        # パーシャルカット（既定で 40 ドット送ってから切る）
+p.cut("full")                  # フルカット
+p.cash_drawer()                # キャッシュドロアを開く
 ```
 
 `with` を抜けるときに送信内容をフラッシュして接続を閉じるが、**紙送りやカットは自動では
 行わない**（意図しない紙の消費を避けるため）。`p.cut()` を明示的に呼ぶ。
 
-### 印字せずにバイト列を確かめる
+### ステータスを調べる
+
+```python
+with Printer.open() as p:
+    state = p.status()
+    print(state.describe())     # -> 印字可能
+    if not state.ready:
+        print(state.problems()) # -> ['カバーが開いています']
+    print(state.paper_near_end, state.cover_open, state.raw)
+```
+
+USB 接続時のみ。CUPS の raw キュー経由は片方向なので `NotBidirectionalError` になる。
+
+## 細かいデザインをする
+
+`Printer.text` は「1 行 1 スタイルで、幅いっぱいに流し込む」ことしかしない。
+それより凝ったレイアウト（1 行の中で左右に振り分ける、枠で囲む、表を組む、文字と図を
+重ねる）は、**Pillow で自分で 1 枚の画像を組み、`Printer.image` で送る**。
+これが本ライブラリでの基本形になる。
+
+### なぜ空白での桁揃えではだめか
+
+日本語フォントは比例フォントで、半角スペースの幅（24px 指定で約 8px）は英数字の幅
+（約 16〜18px）と一致しない。空白を詰めても右端は揃わない。
+
+### 例 1: 左右に振り分けた明細行
+
+```python
+from PIL import Image, ImageDraw
+
+from itpp068 import Printer
+from itpp068.fonts import load_font
+from itpp068.raster import PRINT_WIDTH_DOTS
+
+
+def row(left, right, *, width=PRINT_WIDTH_DOTS, font_size=24, bold=False):
+    """左端と右端に文字を置いた 1 行ぶんの画像を作る。"""
+    font = load_font(font_size, bold=bold)
+    ascent, descent = font.getmetrics()
+    height = round((ascent + descent) * 1.25)
+
+    # 左が長すぎて金額とぶつかるときは、左を省略記号で詰める
+    available = width - font.getlength(right) - font.getlength("  ")
+    if font.getlength(left) > available:
+        while left and font.getlength(left + "…") > available:
+            left = left[:-1]
+        left += "…"
+
+    image = Image.new("L", (width, height), 255)
+    draw = ImageDraw.Draw(image)
+    y = (height - (ascent + descent)) // 2
+    draw.text((0, y), left, font=font, fill=0, anchor="la")       # 左寄せ
+    draw.text((width, y), right, font=font, fill=0, anchor="ra")  # 右寄せ
+    return image
+
+
+with Printer.open() as p:
+    p.image(row("ブレンドコーヒー x2", "￥960"))
+    p.image(row("チーズケーキ x1", "￥620"))
+    p.rule(thickness=1)
+    p.image(row("合計", "￥1,738", font_size=40, bold=True))
+    p.feed(3)
+    p.cut()
+```
+
+動く全体像は [examples/receipt.py](examples/receipt.py) にある。
+
+```bash
+python examples/receipt.py --preview   # 紙を使わず確認
+python examples/receipt.py             # 印字する
+```
+
+### 例 2: 枠で囲んだクーポン
+
+`ImageDraw` が使えるので、線・矩形・円・多角形は何でも描ける。
+
+```python
+from PIL import Image, ImageDraw
+
+from itpp068.fonts import load_font
+from itpp068.raster import PRINT_WIDTH_DOTS as W
+
+
+def coupon(title, code):
+    image = Image.new("L", (W, 180), 255)
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((8, 8, W - 9, 171), radius=16, outline=0, width=4)
+    # 切り取り線
+    for x in range(24, W - 24, 16):
+        draw.line((x, 96, x + 8, 96), fill=0, width=2)
+
+    draw.text((W // 2, 50), title, font=load_font(32, bold=True), fill=0, anchor="mm")
+    draw.text((W // 2, 136), code, font=load_font(28), fill=0, anchor="mm")
+    return image
+
+
+p.image(coupon("ドリンク 100 円引き", "CODE: ABC-123"), dither=False)
+```
+
+`anchor` は Pillow のアンカー指定。`"la"` = 左・アセンダ、`"mm"` = 中央・中央、
+`"ra"` = 右・アセンダ。
+
+### 例 3: 既存の組版結果を素材として使う
+
+`render_text()` は `Printer.text` と同じ組版を行って画像を返すだけなので、
+折り返しや禁則処理の恩恵を受けたまま、自分のキャンバスへ貼り込める。
+
+```python
+from PIL import Image
+
+from itpp068 import TextStyle, render_text
+from itpp068.raster import PRINT_WIDTH_DOTS as W
+
+body = render_text("長い本文…", width=W - 80, style=TextStyle(font_size=20))
+
+canvas = Image.new("L", (W, body.height + 24), 255)
+canvas.paste(body, (40, 12))            # 左右に 40 ドットの余白を作る
+p.image(canvas, dither=False)
+```
+
+> **組んだ画像を送るときは `dither=False`。**
+> 文字や線に誤差拡散をかけると輪郭が点々に崩れる。誤差拡散は写真だけに使う。
+
+### 送信内容を確かめる
+
+紙を使わずに、実際に送られるバイト列を検査できる。
 
 ```python
 from itpp068 import FakeTransport, Printer
 
 fake = FakeTransport()
-Printer(fake).text("テスト").cut()
-print(fake.data.hex(" "))
+p = Printer(fake)
+p.text("テスト").rule().qr("https://example.com").cut()
+
+print(len(fake.data), "バイト")
+print(fake.data[:16].hex(" "))
 ```
 
-### 組版だけを行う
-
-```python
-from itpp068 import TextStyle, render_text
-
-image = render_text("日本語のテキスト", width=576, style=TextStyle(scale=2))
-image.save("preview.png")
-```
+ラスタの総行数から紙の消費量も見積もれる（203dpi なので `行数 / 203 * 25.4` mm）。
 
 ## 設計上の判断
 
 ### 日本語は画像として送る
 
 本機は GB18030（中国語）系の 2 バイト文字しか持たないため、日本語の漢字をテキスト
-モードで送ると化ける。そこで Pillow でヒラギノ角ゴシックを使って 576 ドット幅の
-ビットマップへ組版し、`GS v 0`（ラスタビットイメージ）で送っている。任意の字形・
-任意のレイアウトが確実に出る代わりに、テキストモードより送信バイト数は増える。
-
-フォントは環境変数で差し替えられる。
-
-```bash
-export ITPP068_FONT="/path/to/NotoSansJP-Regular.ttf"
-export ITPP068_FONT_BOLD="/path/to/NotoSansJP-Bold.ttf"
-# TTC のフェイス番号は末尾に付ける: /path/to/font.ttc:2
-```
+モードで送ると化ける。そこで Pillow で 576 ドット幅のビットマップへ組版し、
+`GS v 0`（ラスタビットイメージ）で送っている。任意の字形・任意のレイアウトが確実に
+出る代わりに、テキストモードより送信バイト数は増える。
 
 ### 揃え位置はホスト側で決める
 
 テキストと画像は印字幅いっぱいのキャンバスに配置してからラスタ化するため、揃え位置が
 プリンタの `ESC a` の実装に依存しない。QR・バーコードはプリンタがシンボルを生成する
 ため、こちらは `ESC a` を使う。
+
+### 禁則処理は「ぶら下げ」ではなく「追い出し」
+
+行末へ押し込むぶら下げは印字幅を超えうる。超えた行はラスタ化の際に無言で切り落とされて
+文字が消えるため採用せず、前行の末尾を次行へ送る追い出しで解消する。
 
 ### トランスポートは 2 系統
 
@@ -191,9 +555,13 @@ CUPS 経由は片方向のため、`itpp068 status` は使えない。
 | --- | --- |
 | `USB プリンタが見つかりません` | 電源とケーブルを確認し、`itpp068 devices` で認識状況を見る |
 | `USB インタフェースを確保できません` | CUPS のジョブが実行中でないか確認する。`lpstat -o` で確認し、`cancel -a` で消す |
-| 印字が薄い / かすれる | DIP スイッチ SW-3 で印字濃度を DARK にする。ヘッドの清掃も検討する |
+| 印字が薄い / かすれる | DIP スイッチ SW-3 で印字濃度を DARK にする。`bold=True` か重いウェイトのフォントも有効 |
+| 細い線が消える | 線を 2 ドット以上にする。画像は `dither=False` にして `threshold` を上げる |
+| 写真が真っ黒に潰れる | `dither=True`（既定）にする。単純二値化では中間調が表現できない |
+| ロゴの背景が黒くなる | 透過 PNG は白として扱われる。背景が白でない画像は `invert` や `threshold` を見直す |
 | 右端が切れる | `--width 384`（58mm 設定）を試す。DIP スイッチ SW-3 の 58mm 設定と合っているか確認する |
 | 日本語が四角（豆腐）になる | `itpp068 devices` でフォントが検出されているか確認し、無ければ `ITPP068_FONT` を設定する |
+| 金額などの桁が揃わない | 空白での桁揃えは比例フォントでは効かない。[細かいデザインをする](#細かいデザインをする) を参照 |
 | QR が読み取れない | `--size` を大きくする（8 以上を推奨）、`--ec H` で誤り訂正を上げる |
 | カッターが動かない | DIP スイッチ SW-1 でカッターが有効になっているか確認する |
 | プリンタが応答しなくなった | 電源を切り、FEED ボタンを押しながら電源を入れて 20 秒でリセット |
