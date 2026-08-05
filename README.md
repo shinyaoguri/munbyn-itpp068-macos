@@ -4,7 +4,8 @@ MUNBYN ITPP068（80mm ESC/POS サーマルレシートプリンタ）を macOS �
 ライブラリと CLI。**PDF・画像・日本語テキスト・QR・バーコード**を、ドライバの
 インストールなしで USB 経由から直接印字する。
 
-いちばん簡単な使い方は、ファイルを渡すだけ。
+いちばん簡単な使い方は、ファイルを渡すだけ（[インストール](#インストール)を済ませた
+ターミナルで実行する）。
 
 ```bash
 itpp068 print report.pdf      # PDF・画像・テキストを判別して印字してカットする
@@ -32,12 +33,32 @@ with Printer.open() as p:
 
 ## 目次
 
-- [特徴](#特徴) / [動作確認済みの環境](#動作確認済みの環境) / [インストール](#インストール)
+- [この README の読み方](#この-readme-の読み方) / [特徴](#特徴) / [動作確認済みの環境](#動作確認済みの環境) / [インストール](#インストール)
 - [とりあえず刷る](#とりあえず刷る) — [CLI の print](#cli-の-print) / [1 行で刷る](#1-行で刷る) / [PDF の勘どころ](#pdf-の勘どころ)
 - [CLI](#cli)
 - [ライブラリ](#ライブラリ) — [テキスト](#テキストを印字する) / [フォントを変える](#フォントを変える) / [画像](#画像を印字する) / [PDF](#pdf-を印字する) / [QR・バーコード](#qrとバーコードを印字する) / [紙送りとカット](#紙送りとカット) / [ステータス](#ステータスを調べる)
 - [細かいデザインをする](#細かいデザインをする)
 - [設計上の判断](#設計上の判断) / [トラブルシューティング](#トラブルシューティング) / [開発](#開発)
+
+## この README の読み方
+
+コード例には 2 種類ある。**どちらもターミナルから始める**が、置き場所が違う。
+
+| 種類 | 何をするか |
+| --- | --- |
+| `bash` のブロック | **ターミナルに貼り付けて Enter。** `itpp068 …` で始まる行がこれ |
+| `python` のブロック | **`.py` ファイルに保存して、ターミナルから実行する** |
+
+Python の例は、たとえば `hello.py` という名前で保存して、同じターミナルで実行する。
+
+```bash
+python hello.py
+```
+
+どちらも、[インストール](#インストール)で作った仮想環境が**有効になっているターミナル**
+（プロンプトの先頭に `(.venv)` が付いている状態）で実行する。付いていないと
+`command not found: itpp068` や `ModuleNotFoundError: No module named 'itpp068'`
+になる。
 
 ## 特徴
 
@@ -71,21 +92,51 @@ with Printer.open() as p:
 
 ## インストール
 
-Homebrew の libusb が必要（pyusb がこれを使う）。
+macOS の**ターミナル**（`アプリケーション` → `ユーティリティ` → `ターミナル.app`）を開いて、
+1 から順に実行する。
+
+**1. libusb を入れる** — pyusb が USB へ直接書き込むために使う。
 
 ```bash
 brew install libusb
 ```
 
+`command not found: brew` になるなら、先に [brew.sh](https://brew.sh) の手順で
+Homebrew を入れる。
+
+**2. このリポジトリを取得して、その中へ移動する**
+
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e '.[pdf]'    # PDF を刷らないなら extras は不要
+git clone https://github.com/shinyaoguri/munbyn-itpp068-macos.git
+cd munbyn-itpp068-macos
 ```
 
-接続を確認する。`USB プリンタ:` の欄に `04b8:0e20 ... 双方向` が出れば準備完了。
+**3. 仮想環境（venv）を作って有効化する** — このプロジェクト専用の Python 環境を作り、
+ターミナルをその環境に切り替える。
 
 ```bash
-.venv/bin/itpp068 devices
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+`source` を実行するとプロンプトの先頭に `(.venv)` が付く。
+
+```
+(.venv) username@Mac munbyn-itpp068-macos %
+```
+
+**この `(.venv)` が付いている間だけ `itpp068` コマンドと `import itpp068` が使える。**
+
+**4. インストールする**
+
+```bash
+pip install -e '.[pdf]'    # PDF を刷らないなら '.' だけでよい
+```
+
+**5. 接続を確認する** — `USB プリンタ:` の欄に `04b8:0e20 ... 双方向` が出れば準備完了。
+
+```bash
+itpp068 devices
 ```
 
 | extras | 追加されるもの |
@@ -94,11 +145,30 @@ python3 -m venv .venv
 | `[pdf]` | PDF の印字（`pypdfium2`） |
 | `[dev]` | 上記すべて + pytest / ruff / mypy |
 
+### ターミナルを開き直したら、毎回 activate する
+
+`(.venv)` はターミナルのウィンドウ／タブごとの状態で、閉じると消える。新しく開いたら、
+リポジトリへ移動して有効化し直す。**インストール（1〜4）は繰り返さなくてよい。**
+
+```bash
+cd ~/munbyn-itpp068-macos     # clone した場所
+source .venv/bin/activate
+```
+
+元に戻すときは `deactivate`。
+
+1 回きりの実行なら、有効化の代わりにフルパスで呼んでもよい。こちらは `(.venv)` が
+付いていなくても動く。
+
+```bash
+~/munbyn-itpp068-macos/.venv/bin/itpp068 devices
+```
+
 ## とりあえず刷る
 
 ### CLI の print
 
-`itpp068 print` はファイルの**中身**を見て種類を判別する。拡張子が無くても、
+ターミナルでの作業。`itpp068 print` はファイルの**中身**を見て種類を判別する。拡張子が無くても、
 拡張子が実態と食い違っていても正しく扱える。
 
 ```bash
@@ -124,7 +194,7 @@ itpp068 preview pdf report.pdf --pages 1-2 --rotate 90 -o check.png
 
 ### 1 行で刷る
 
-接続・紙送り・カット・後始末をまとめて行う。
+ここからは Python での作業。接続・紙送り・カット・後始末をまとめて行う。
 
 ```python
 import itpp068
@@ -135,6 +205,12 @@ itpp068.print_file("photo.jpg")
 itpp068.print_text("こんにちは、世界", scale=2, align="center")
 
 itpp068.print_file("report.pdf", cut=False, feed=0)   # 続けて何か刷りたいとき
+```
+
+この内容を `hello.py` に保存して、`(.venv)` の付いたターミナルで実行する。
+
+```bash
+python hello.py
 ```
 
 種類ごとの既定値は自動で選ばれる。
@@ -214,6 +290,8 @@ itpp068 print scan.pdf --dither atkinson       # ページ全体を同じ方式�
 ページ全体が同じ処理になる。
 
 ## CLI
+
+ターミナルでの作業。`(.venv)` が付いた状態で実行する（[インストール](#インストール)）。
 
 ```bash
 itpp068 devices                                  # 認識状況とフォントを表示
@@ -521,7 +599,8 @@ prepare_image("logo.png", dither=False, threshold=160).save("check.png")
 
 ### PDF を印字する
 
-`pip install 'itpp068[pdf]'` が必要。
+`[pdf]` の extras が必要（[インストール](#インストール)の 4 で `pip install -e '.[pdf]'`
+としていれば入っている）。
 
 ```python
 with Printer.open() as p:
@@ -669,7 +748,8 @@ with Printer.open() as p:
     p.cut()
 ```
 
-動く全体像は [examples/receipt.py](examples/receipt.py) にある。
+動く全体像は [examples/receipt.py](examples/receipt.py) にある。リポジトリのルートで、
+`(.venv)` の付いたターミナルから実行する。
 
 ```bash
 python examples/receipt.py --preview   # 紙を使わず確認
@@ -794,6 +874,10 @@ CUPS 経由は片方向のため、`itpp068 status` は使えない。
 
 | 症状 | 対処 |
 | --- | --- |
+| `command not found: itpp068` | 仮想環境が有効になっていない。リポジトリへ `cd` して `source .venv/bin/activate`（[詳細](#ターミナルを開き直したら毎回-activate-する)）。プロンプトに `(.venv)` が付いていれば有効 |
+| `ModuleNotFoundError: No module named 'itpp068'` | 同上。Python ファイルも `(.venv)` の付いたターミナルから `python hello.py` で実行する |
+| `(.venv)` は付いているのに `command not found` | インストールが済んでいない。`pip install -e '.[pdf]'` を実行する |
+| `PDF の印字には pypdfium2 が必要です` | extras 抜きで入れている。`pip install -e '.[pdf]'` で入れ直す |
 | `USB プリンタが見つかりません` | 電源とケーブルを確認し、`itpp068 devices` で認識状況を見る |
 | `USB インタフェースを確保できません` | CUPS のジョブが実行中でないか確認する。`lpstat -o` で確認し、`cancel -a` で消す |
 | 印字が薄い / かすれる | DIP スイッチ SW-3 で印字濃度を DARK にする。`bold=True` か重いウェイトのフォントも有効 |
@@ -805,7 +889,6 @@ CUPS 経由は片方向のため、`itpp068 status` は使えない。
 | 写真が暗すぎる / 明るすぎる | `--photo-gamma` を上下させる（PDF）、`gamma=` を上下させる（画像）|
 | PDF が小さすぎて読めない | 既定でページ余白は切り詰めている。横長なら `--rotate 90`。それでも小さいなら必要なページだけ刷る |
 | 端の文字が切れる | `--margin 16` で余白を少し残す |
-| `PDF の印字には pypdfium2 が必要です` | `pip install 'itpp068[pdf]'` |
 | ロゴの背景が黒くなる | 透過 PNG は白として扱われる。背景が白でない画像は `invert` や `threshold` を見直す |
 | 右端が切れる | `--width 384`（58mm 設定）を試す。DIP スイッチ SW-3 の 58mm 設定と合っているか確認する |
 | 日本語が四角（豆腐）になる | `itpp068 devices` でフォントが検出されているか確認し、無ければ `ITPP068_FONT` を設定する |
@@ -816,11 +899,18 @@ CUPS 経由は片方向のため、`itpp068 status` は使えない。
 
 ## 開発
 
+開発ツールは `[dev]` の extras に入っている。
+
 ```bash
-.venv/bin/pytest              # 実機不要のテスト
-.venv/bin/pytest -m hardware  # 実機を使うテスト（1 つだけ感熱紙を消費する）
-.venv/bin/ruff check .
-.venv/bin/mypy src
+source .venv/bin/activate
+pip install -e '.[dev]'
+```
+
+```bash
+pytest              # 実機不要のテスト
+pytest -m hardware  # 実機を使うテスト（1 つだけ感熱紙を消費する）
+ruff check .
+mypy src
 ```
 
 コマンドの詳細は [docs/escpos-reference.md](docs/escpos-reference.md) を参照。
