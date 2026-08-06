@@ -826,6 +826,9 @@ print(fake.data[:16].hex(" "))
 
 ## 設計上の判断
 
+以下は要点だけを示す。判断に至った経緯・検討した代替案・影響は
+[docs/decisions/](docs/decisions/)（ADR）に残してある。
+
 ### 日本語は画像として送る
 
 本機は GB18030（中国語）系の 2 バイト文字しか持たないため、日本語の漢字をテキスト
@@ -914,6 +917,8 @@ mypy src
 ```
 
 コマンドの詳細は [docs/escpos-reference.md](docs/escpos-reference.md) を参照。
+
+ブランチ・コミット・PR の進め方は [CONTRIBUTING.md](CONTRIBUTING.md) にまとめてある。
 
 ## ライセンス
 

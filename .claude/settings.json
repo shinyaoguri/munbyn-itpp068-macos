@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "//": "確認プロンプトの削減。前方一致のため、テストの allow はフラグを付け足せない完全一致で列挙する (pytest:* だと pytest -m hardware まで通り、感熱紙を消費してしまう)",
+    "allow": [
+      "Bash(pytest)",
+      "Bash(pytest -q)",
+      "Bash(python -m pytest)",
+      "Bash(python -m pytest -q)",
+      "Bash(ruff check .)",
+      "Bash(mypy src)",
+      "Bash(itpp068 devices)",
+      "Bash(itpp068 preview:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)",
+      "Bash(git show:*)",
+      "Bash(git branch:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh run list:*)"
+    ],
+    "deny": [
+      "Bash(pytest -m hardware:*)",
+      "Bash(itpp068 text:*)",
+      "Bash(itpp068 image:*)",
+      "Bash(itpp068 pdf:*)",
+      "Bash(itpp068 print:*)",
+      "Bash(itpp068 qr:*)",
+      "Bash(itpp068 barcode:*)",
+      "Bash(itpp068 feed:*)",
+      "Bash(itpp068 cut:*)",
+      "Bash(lp:*)",
+      "Bash(lpr:*)"
+    ]
+  }
+}
