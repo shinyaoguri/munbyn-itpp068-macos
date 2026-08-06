@@ -21,5 +21,8 @@ venv/
 .env
 .env.*
 
+# Claude Code のマシンローカル設定 (共有すると他マシンの挙動を汚す)
+.claude/settings.local.json
+
 # macOS
 .DS_Store
