@@ -17,5 +17,9 @@ venv/
 # itpp068 preview の既定の出力先
 /preview.png
 
+# 秘密情報の置き場 (コミットしない)
+.env
+.env.*
+
 # macOS
 .DS_Store

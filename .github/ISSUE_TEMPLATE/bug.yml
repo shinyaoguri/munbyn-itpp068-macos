@@ -1,0 +1,40 @@
+name: 不具合報告
+description: 印字結果がおかしい・エラーで止まる・実機が反応しない
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 何が起きたか
+      description: 期待した結果と、実際の結果
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 再現手順
+      description: 実行したコマンドかコードを、そのまま貼る
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 環境
+      description: |
+        macOS のバージョン、Python のバージョン、`itpp068 devices` の出力。
+        プリンタの DIP スイッチ設定 (用紙幅・カッター・印字濃度) が関わる症状ならそれも
+      value: |
+        - macOS:
+        - Python:
+        - itpp068:
+        - トランスポート: USB / CUPS raw
+    validations:
+      required: true
+  - type: textarea
+    id: printout
+    attributes:
+      label: 印字結果
+      description: |
+        見た目に関わる症状は、印字物の写真か `itpp068 preview` の出力画像を添える。
+        画像はこの欄にドラッグ & ドロップする
