@@ -1,0 +1,56 @@
+# 週次の陳腐化検知。README は分量が多く外部リンク (PyPI・仕様・GitHub) を多数含むため、
+# リンク切れは PR CI では捉えられず、定期実行でしか拾えない。
+# 検知したら label:freshness の Issue へ自動起票する (open が既にあればコメント追記)。
+name: Freshness
+
+on:
+  schedule:
+    - cron: '0 0 * * 1' # 毎週月曜 09:00 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: リンク切れチェック (lychee)
+        id: lychee
+        uses: lycheeverse/lychee-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          args: --no-progress './**/*.md'
+          output: lychee-report.md
+          fail: false
+
+      - name: ドリフトを Issue へ起票
+        if: steps.lychee.outputs.exit_code != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "週次 freshness チェックがドリフトを検知した。"
+            echo
+            echo "## リンクチェック (lychee)"
+            cat lychee-report.md 2>/dev/null || echo "(green)"
+            echo
+            echo "workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } > issue-body.md
+          gh label create freshness --description "陳腐化・ドリフトの検知/報告" --color C2E0C6 --force
+          # 相乗り防止: 自動レポート Issue (タイトル完全一致) だけを重複判定の対象にする
+          existing=$(gh issue list --label freshness --state open --json number,title \
+            --jq '[.[] | select(.title == "freshness: 週次チェックがドリフトを検知")][0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file issue-body.md
+          else
+            gh issue create --title "freshness: 週次チェックがドリフトを検知" --label freshness --body-file issue-body.md
+          fi
+
+      - name: 検知があれば run を赤にする
+        if: steps.lychee.outputs.exit_code != '0'
+        run: exit 1

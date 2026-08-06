@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # edited も対象: pr-policy は PR タイトルを検査するため、タイトル変更でも再検査が要る
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -43,3 +45,19 @@ jobs:
       # 実機を必要とするテストは -m 'not hardware' (pyproject の既定) で除外される。
       - name: テスト (pytest)
         run: pytest -q
+
+  # squash merge では PR タイトルがそのまま main のコミットメッセージになるため、
+  # マージ前に Conventional Commits 形式を強制する。
+  pr-policy:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      PR_TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 判定スクリプト自体のテスト
+        run: ./scripts/test-check-pr-title.sh
+
+      - name: PR タイトルの Conventional Commits lint
+        run: ./scripts/check-pr-title.sh
