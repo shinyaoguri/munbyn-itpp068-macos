@@ -1,6 +1,8 @@
 # 週次の陳腐化検知。README は分量が多く外部リンク (PyPI・仕様・GitHub) を多数含むため、
 # リンク切れは PR CI では捉えられず、定期実行でしか拾えない。
 # 検知したら label:freshness の Issue へ自動起票する (open が既にあればコメント追記)。
+# 末尾で自分自身を enable し直し、無活動による schedule の自動無効化を防ぐ
+# (手本: shinyaoguri/claude-plugins の freshness.yml と ADR 0035)。
 name: Freshness
 
 on:
@@ -11,6 +13,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: write # 末尾の自動無効化対策 (workflow の enable API) に要る
 
 jobs:
   freshness:
@@ -54,3 +57,15 @@ jobs:
       - name: 検知があれば run を赤にする
         if: steps.lychee.outputs.exit_code != '0'
         run: exit 1
+
+      - name: 無活動による自動無効化を防ぐ
+        # public リポは 60 日 push が無いと schedule の workflow が disabled_inactivity で止まり、
+        # 止まった workflow は自分では戻れない。動いているうちに enable を打ち直す。
+        # 空コミットは履歴を汚すので採らない。検知の結果にかかわらず必ず走らせる
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # ファイル名を埋め込まずに自分自身を指す
+          workflow=$(basename "${GITHUB_WORKFLOW_REF%%@*}")
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/enable"
